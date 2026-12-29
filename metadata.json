@@ -1,0 +1,6 @@
+{
+  "name": "Voice Queue Erlang & WFM Achievement Simulator",
+  "description": "Standalone offline Voice Queue Erlang & WFM Achievement Simulator featuring Erlang B/C/A/A-Max analytical engine, discrete-event queue simulation, weekly agent-level rostering, Best-of-N scheduler, achievement analytics, live queue replay, and automated verification suite.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
