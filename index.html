@@ -812,11 +812,12 @@
         <button class="nav-btn active" data-view="results" title="04 · Results"><span class="nav-idx">04</span><span class="nav-label">Results</span><span class="nav-stale-tag hidden" id="nav-results-stale">OUT</span></button>
         <button class="nav-btn" data-view="planner" title="05 · Daily Planner"><span class="nav-idx">05</span><span class="nav-label">Daily Planner</span></button>
         <button class="nav-btn" data-view="simqueue" title="06 · Simulated Queue"><span class="nav-idx">06</span><span class="nav-label">Simulated Queue</span></button>
-        <button class="nav-btn" data-view="schedules" title="07 · Schedules"><span class="nav-idx">07</span><span class="nav-label">Schedules</span></button>
-        <button class="nav-btn" data-view="live" title="08 · Live Queue"><span class="nav-idx">08</span><span class="nav-label">Live Queue</span></button>
+        <button class="nav-btn" data-view="simagents" title="07 · Simulated Agent Queue"><span class="nav-idx">07</span><span class="nav-label">Simulated Agent Queue</span></button>
+        <button class="nav-btn" data-view="schedules" title="08 · Schedules"><span class="nav-idx">08</span><span class="nav-label">Schedules</span></button>
+        <button class="nav-btn" data-view="live" title="09 · Live Queue"><span class="nav-idx">09</span><span class="nav-label">Live Queue</span></button>
         <div class="nav-group-label">Analysis &amp; Verification</div>
-        <button class="nav-btn" data-view="calculator" title="09 · Calculator"><span class="nav-idx">09</span><span class="nav-label">Calculator</span></button>
-        <button class="nav-btn" data-view="selftest" title="10 · Self-test"><span class="nav-idx">10</span><span class="nav-label">Self-test</span></button>
+        <button class="nav-btn" data-view="calculator" title="10 · Calculator"><span class="nav-idx">10</span><span class="nav-label">Calculator</span></button>
+        <button class="nav-btn" data-view="selftest" title="11 · Self-test"><span class="nav-idx">11</span><span class="nav-label">Self-test</span></button>
       </nav>
 
       <div class="sidebar-bottom">
@@ -889,13 +890,15 @@
         <section class="view-panel" id="view-planner"></section>
         <!-- 06 Simulated Queue -->
         <section class="view-panel" id="view-simqueue"></section>
-        <!-- 07 Schedules -->
+        <!-- 07 Simulated Agent Queue -->
+        <section class="view-panel" id="view-simagents"></section>
+        <!-- 08 Schedules -->
         <section class="view-panel" id="view-schedules"></section>
-        <!-- 08 Live Queue -->
+        <!-- 09 Live Queue -->
         <section class="view-panel" id="view-live"></section>
-        <!-- 09 Calculator -->
+        <!-- 10 Calculator -->
         <section class="view-panel" id="view-calculator"></section>
-        <!-- 10 Self-test -->
+        <!-- 11 Self-test -->
         <section class="view-panel" id="view-selftest"></section>
       </main>
     </div>
@@ -2092,11 +2095,15 @@
         currentOutbound: null,
         inboundBusySec: 0,
         outboundBusySec: 0,
+        inCallsHandled: 0,
+        obCallsHandled: 0,
         totalLoggedSec: 0,
         breakSec: 0,
         offPhoneSec: 0,
         idleSec: 0,
-        lastStateChange: openSec
+        lastStateChange: openSec,
+        currentDetail: '',
+        stateQueueStart: 0
       };
     });
 
@@ -2137,9 +2144,17 @@
       }
     }
 
-    function setAgentState(ag, newState, t) {
+    function fmtHHMMShort(sec) {
+      var s = Math.max(0, Math.round(sec));
+      var hh = Math.floor(s / 3600) % 24, mm = Math.floor((s % 3600) / 60);
+      return String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
+    }
+    var agentStateSeq = 0;
+
+    function setAgentState(ag, newState, t, detail) {
       var prev = ag.state;
-      if (prev !== newState) {
+      var sameActiveRestart = (prev === newState) && (newState === 'ON_CALL' || newState === 'OUTBOUND' || newState === 'BREAK' || newState === 'OFF_PHONE') && detail && detail !== ag.currentDetail;
+      if (prev !== newState || sameActiveRestart) {
         var dt = t - ag.lastStateChange;
         if (dt > 0) {
           if (prev === 'IDLE') { ag.idleSec += dt; addTimeToIntervals(ag.lastStateChange, t, 'effectiveAgentSec'); }
@@ -2152,10 +2167,66 @@
             addTimeToIntervals(ag.lastStateChange, t, 'scheduledAgentSec');
           }
         }
+        if (trackCalls && agentStateEvents) {
+          if (prev !== 'OFF_SHIFT' && dt > 0) {
+            var stateLabel = prev === 'ON_CALL' ? 'Busy (IN)'
+              : prev === 'OUTBOUND' ? 'Busy (OB)'
+              : prev === 'IDLE' ? 'Available'
+              : prev === 'BREAK' ? 'Break'
+              : prev === 'OFF_PHONE' ? 'Off-Phone'
+              : prev;
+            var segDetail = ag.currentDetail || (prev === 'IDLE' ? 'Waiting / Ready' : prev === 'OFF_PHONE' ? 'Off-Phone / Shrinkage' : prev === 'BREAK' ? 'Break' : '');
+            agentStateEvents.push({
+              seq: agentStateSeq++,
+              agentId: ag.id,
+              agentIdx: ag.idx,
+              stateCode: prev,
+              state: stateLabel,
+              fromSec: ag.lastStateChange,
+              toSec: t,
+              durationSec: dt,
+              intervalLabel: getIvLabel(ivIdxForTime(ag.lastStateChange)),
+              detail: segDetail,
+              queueAtStart: ag.stateQueueStart != null ? ag.stateQueueStart : 0
+            });
+          }
+          if (prev === 'OFF_SHIFT' && newState !== 'OFF_SHIFT') {
+            agentStateEvents.push({
+              seq: agentStateSeq++,
+              agentId: ag.id,
+              agentIdx: ag.idx,
+              stateCode: 'LOGIN',
+              state: 'Login',
+              fromSec: t,
+              toSec: t,
+              durationSec: 0,
+              intervalLabel: getIvLabel(ivIdxForTime(t)),
+              detail: 'Shift start (' + fmtHHMMShort(ag.startSec) + '–' + fmtHHMMShort(ag.endSec) + ')',
+              queueAtStart: fifo.length
+            });
+          }
+          if (prev !== 'OFF_SHIFT' && newState === 'OFF_SHIFT') {
+            agentStateEvents.push({
+              seq: agentStateSeq++,
+              agentId: ag.id,
+              agentIdx: ag.idx,
+              stateCode: 'LOGOUT',
+              state: 'Logout',
+              fromSec: t,
+              toSec: t,
+              durationSec: 0,
+              intervalLabel: getIvLabel(ivIdxForTime(t)),
+              detail: 'Shift end',
+              queueAtStart: fifo.length
+            });
+          }
+        }
         ag.state = newState;
         ag.lastStateChange = t;
-        if (newState === 'IDLE') ag.idleSince = t;
-        if (recordLog && eventLog.length < maxLogEvents) {
+        ag.currentDetail = detail || '';
+        ag.stateQueueStart = fifo.length;
+        if (newState === 'IDLE' && prev !== newState) ag.idleSince = t;
+        if (prev !== newState && recordLog && eventLog.length < maxLogEvents) {
           eventLog.push({ t: t, type: 'AGENT', agentIdx: ag.idx, state: newState, q: fifo.length });
         }
       }
@@ -2175,6 +2246,7 @@
     var inCallLog = trackCalls ? {} : null;
     var obCallLog = trackCalls ? {} : null;
     var callRecords = trackCalls ? [] : null;
+    var agentStateEvents = trackCalls ? [] : null;
     function getIvLabel(idx) {
       var ivObj = intervals[idx];
       if (ivObj && ivObj.label) return ivObj.label;
@@ -2335,7 +2407,8 @@
         st.answeredInT++;
       }
       ag.currentCall = call;
-      setAgentState(ag, 'ON_CALL', t);
+      ag.inCallsHandled++;
+      setAgentState(ag, 'ON_CALL', t, (trackCalls && inCallLog[call.id]) ? inCallLog[call.id].ref : ('IN-call-' + String(call.id).padStart(2, '0')));
       schedule(t + call.service, 'SERVICE_END', { ag: ag, call: call });
       if (trackCalls && inCallLog[call.id]) {
         var recIn = inCallLog[call.id];
@@ -2353,9 +2426,10 @@
 
     function startOutboundOnAgent(ag, ob, t) {
       ag.currentOutbound = ob;
+      ag.obCallsHandled++;
       outboundHandled++;
       ivStats[ob.intervalIdx].outboundCalls++;
-      setAgentState(ag, 'OUTBOUND', t);
+      setAgentState(ag, 'OUTBOUND', t, (trackCalls && obCallLog[ob.id]) ? obCallLog[ob.id].ref : ('OB-call-' + String(ob.id).padStart(2, '0')));
       schedule(t + ob.duration, 'OUTBOUND_END', { ag: ag, ob: ob });
       if (trackCalls && obCallLog[ob.id]) {
         var recOb = obCallLog[ob.id];
@@ -2372,13 +2446,13 @@
       if (ag.pendingBreaks.length > 0) {
         var brk = ag.pendingBreaks.shift();
         var dur = Math.max(0, brk.end - brk.start);
-        setAgentState(ag, 'BREAK', t);
+        setAgentState(ag, 'BREAK', t, brk.type || 'Break');
         schedule(t + dur, 'BREAK_END', { ag: ag });
         return;
       }
       if (ag.pendingOffPhones.length > 0) {
         var offDur = ag.pendingOffPhones.shift();
-        setAgentState(ag, 'OFF_PHONE', t);
+        setAgentState(ag, 'OFF_PHONE', t, 'Off-Phone / Shrinkage');
         schedule(t + offDur, 'OFFPHONE_END', { ag: ag });
         return;
       }
@@ -2403,7 +2477,7 @@
           return;
         }
       }
-      setAgentState(ag, 'IDLE', t);
+      setAgentState(ag, 'IDLE', t, 'Waiting / Ready');
       scheduleOccCheckIfNeeded(ag, t);
     }
 
@@ -2429,7 +2503,7 @@
           break;
         case 'BREAK_START':
           if (p.ag.state === 'IDLE') {
-            setAgentState(p.ag, 'BREAK', t);
+            setAgentState(p.ag, 'BREAK', t, p.brk.type || 'Break');
             schedule(t + Math.max(0, p.brk.end - p.brk.start), 'BREAK_END', { ag: p.ag });
           } else {
             // Queue deferred break in full regardless of current state (never drop!)
@@ -2441,7 +2515,7 @@
           break;
         case 'OFFPHONE_START':
           if (p.ag.state === 'IDLE') {
-            setAgentState(p.ag, 'OFF_PHONE', t);
+            setAgentState(p.ag, 'OFF_PHONE', t, 'Off-Phone / Shrinkage');
             schedule(t + p.dur, 'OFFPHONE_END', { ag: p.ag });
           } else if (p.ag.state !== 'OFF_SHIFT') {
             p.ag.pendingOffPhones.push(p.dur);
@@ -2667,6 +2741,33 @@
     if (trackCalls) {
       callRecords.sort(function (a, b) { return a.arrivalSec - b.arrivalSec || (a.type < b.type ? -1 : a.type > b.type ? 1 : a.seqId - b.seqId); });
       dayMetrics.callLog = callRecords;
+      dayMetrics.agentLog = agents.map(function (ag) {
+        var eff = ag.inboundBusySec + ag.outboundBusySec + ag.idleSec;
+        return {
+          idx: ag.idx,
+          id: ag.id,
+          startSec: ag.startSec,
+          endSec: ag.endSec,
+          spans: ag.spans,
+          breaks: ag.breaks.map(function (b) { return { start: b.start, end: b.end, type: b.type || 'Break' }; }),
+          inCalls: ag.inCallsHandled,
+          obCalls: ag.obCallsHandled,
+          loggedSec: ag.totalLoggedSec,
+          inboundBusySec: ag.inboundBusySec,
+          outboundBusySec: ag.outboundBusySec,
+          breakSec: ag.breakSec,
+          offPhoneSec: ag.offPhoneSec,
+          idleSec: ag.idleSec,
+          effectiveSec: eff,
+          occupancy: eff > 0 ? (ag.inboundBusySec + ag.outboundBusySec) / eff : null
+        };
+      });
+      if (agentStateEvents) {
+        agentStateEvents.sort(function (a, b) {
+          return a.fromSec - b.fromSec || a.agentIdx - b.agentIdx || a.seq - b.seq;
+        });
+        dayMetrics.agentTimeline = agentStateEvents;
+      }
     }
     return dayMetrics;
   }
@@ -2733,6 +2834,8 @@
           dayCallLogs[day.date] = {
             date: day.date,
             calls: dm.callLog,
+            agents: dm.agentLog || [],
+            agentTimeline: dm.agentTimeline || [],
             metrics: {
               offered: dm.offered, answered: dm.answered, abandoned: dm.abandoned,
               shortAbandons: dm.shortAbandons, inQueueEnd: dm.inQueueEnd,
@@ -4807,6 +4910,7 @@
     cancelFlag: false,
     replay: { idx: 0, playing: false, speed: 10, timer: null, snapshot: null },
     simQueue: { date: null, type: 'ALL', status: 'ALL', interval: 'ALL', query: '' },
+    simAgents: { date: null, agentId: 'ALL', state: 'ALL', interval: 'ALL', query: '', summaryQuery: '' },
     calc: {
       model: 'ERLANG_AMAX', calls: 42, aht: 260, maxPatience: 180, avgPatience: 95,
       targetMode: 'SLA_ASA', targetSL: 0.80, targetSLSec: 20, targetASA: 20,
@@ -5700,9 +5804,10 @@
       ]),
       el('div', { class: 'grid grid-4' }, [
         numField('Occupancy cap (%)', 'occCap', 100, 1, s.occCapEnabled ? 'Checked on total occupancy.' : 'Disabled — enable max occupancy cap above.', 10, 100, !s.occCapEnabled),
-        numField('Minimum staffing (agents)', 'minStaff', null, 1, 'Applied even on 0-volume intervals.', 0, 500),
+        numField('Minimum staffing (agents)', 'minStaff', null, 1, s.minStaffEnabled ? 'Applied even on 0-volume intervals.' : 'Disabled — enable minimum staffing floor above.', 0, 500, !s.minStaffEnabled),
         numField('Shrinkage % (excl. brk)', 'shrinkage', 100, 0.5, 'Vacation/sick/training only. Breaks separate.', 0, 90),
-        numField('Adherence (%)', 'adherence', 100, 0.5, 'Separate multiplier from shrinkage.', 10, 100)
+        numField('Adherence (%)', 'adherence', 100, 0.5, 'Separate multiplier from shrinkage.', 10, 100),
+        numField('Default max patience (s)', 'defaultMaxPatience', null, 5, 'Fallback if omitted in upload.', 0, 3600)
       ])
     ]));
 
@@ -5798,7 +5903,6 @@
         numField('Productive hours / shift', 'productiveHours', null, 0.5, null, 2, 12),
         numField('Weekly off days', 'weeklyOffDays', null, 1, 'Max work days W = min(7 − off, open days).', 0, 6),
         numField('Weekly HC override (0 = auto)', 'weeklyRosterHCOverride', null, 1, null, 0, 1000),
-        numField('Default max patience (s)', 'defaultMaxPatience', null, 5, 'Fallback if omitted.', 0, 3600),
         timeField('Opening time (HH:MM)', 'openTime', 'Leave blank to use CSV hours.'),
         timeField('Closing time (HH:MM)', 'closeTime', 'Leave blank to use CSV hours.'),
         breakCountField
@@ -5888,6 +5992,7 @@
       setFieldDisabled(fTargetASA, ansMode);
       setFieldDisabled(fTargetAns, !ansMode);
       setFieldDisabled(fOccCap, !c.occCapEnabled);
+      setFieldDisabled(fMinStaff, !c.minStaffEnabled);
     }
 
     var outArea = el('div', { id: 'calc-outputs', style: 'display:flex;flex-direction:column;gap:14px;' });
@@ -5909,7 +6014,7 @@
           el('label', { text: 'Constraints' }),
           el('div', { class: 'row', style: 'padding-top:4px' }, [
             el('label', { class: 'check-row' }, [el('input', { type: 'checkbox', checked: c.occCapEnabled, onchange: function (e) { c.occCapEnabled = e.target.checked; updateCalcFieldStates(); updateCalcOutputs(); } }), 'Occ cap']),
-            el('label', { class: 'check-row' }, [el('input', { type: 'checkbox', checked: c.minStaffEnabled, onchange: function (e) { c.minStaffEnabled = e.target.checked; updateCalcOutputs(); } }), 'Min staff'])
+            el('label', { class: 'check-row' }, [el('input', { type: 'checkbox', checked: c.minStaffEnabled, onchange: function (e) { c.minStaffEnabled = e.target.checked; updateCalcFieldStates(); updateCalcOutputs(); } }), 'Min staff'])
           ])
         ]),
         fMinStaff.wrap
@@ -6509,13 +6614,13 @@
           { label: 'Date', cls: '' }, { label: 'Vol', cls: 'right' }, { label: 'HC', cls: '' },
           { label: 'Off', cls: '' }, { label: 'Sched', cls: 'right' },
           { label: 'Abs %', cls: '' }, { label: 'Abs', cls: 'right' },
-          { label: 'Shrink %', cls: '' }, { label: 'Shrink', cls: 'right' },
+          { label: 'Shrinkage % excl. brk', cls: '' }, { label: 'Shrink', cls: 'right' },
           { label: 'Avail', cls: 'right' },
           { label: 'Adh %', cls: '' }, { label: 'SL Tgt %', cls: '' }, { label: 'Orig SL', cls: 'right' },
           { label: 'Mod SL', cls: 'right' }, { label: 'Mod ASA', cls: 'right' },
           { label: 'Status', cls: 'right' }, { label: '', cls: '' }
         ],
-        exportHeaders: ['Date', 'Vol', 'HC', 'Off', 'Sched', 'Abs_Pct', 'Abs_HC', 'Shrink_Pct', 'Shrink_HC', 'Avail_HC', 'Adh_Pct', 'SL_Tgt_Pct', 'Orig_SL_Pct', 'Mod_SL_Pct', 'Mod_ASA_s', 'Status'],
+        exportHeaders: ['Date', 'Vol', 'HC', 'Off', 'Sched', 'Abs_Pct', 'Abs_HC', 'Shrinkage_Pct_Excl_Brk', 'Shrink_HC', 'Avail_HC', 'Adh_Pct', 'SL_Tgt_Pct', 'Orig_SL_Pct', 'Mod_SL_Pct', 'Mod_ASA_s', 'Status'],
         rowNodes: pRowNodes,
         exportRows: pExportRows,
         exportName: 'queuelab-daily-planner',
@@ -6691,6 +6796,269 @@
     }
 
     renderTable();
+  }
+
+  function fmtDurHMS(sec) {
+    if (sec == null || !isFinite(sec)) return '—';
+    var s = Math.max(0, Math.round(sec));
+    var h = Math.floor(s / 3600);
+    var mn = Math.floor((s % 3600) / 60);
+    var sc = s % 60;
+    return h + ':' + String(mn).padStart(2, '0') + ':' + String(sc).padStart(2, '0');
+  }
+
+  function renderSimAgents() {
+    var root = document.getElementById('view-simagents');
+    clearNode(root);
+    var sim = STATE.simRes;
+    var logs = (sim && sim.callLogs) ? sim.callLogs : null;
+    var dates = logs ? Object.keys(logs).sort() : [];
+    if (!sim || dates.length === 0) {
+      root.appendChild(el('div', { class: 'panel' }, [
+        el('div', { class: 'panel-head' }, [
+          el('h2', { class: 'panel-title', text: 'Simulated Agent Queue — Agent Timeline' }),
+          el('button', { class: 'btn btn-sm btn-primary', onclick: function () { runSimAsync(false); } }, ['Run Simulation'])
+        ]),
+        el('div', { class: 'notice notice-warn', text: 'No simulated agent timeline yet. Click "Run Simulation" to generate exact agent state segments (Login, Available, Busy IN/OB, Break, Off-Phone, and Logout).' })
+      ]));
+      return;
+    }
+
+    var sa = STATE.simAgents;
+    if (!sa.date || !logs[sa.date]) {
+      var prefDay = (STATE.simQueue && STATE.simQueue.date && logs[STATE.simQueue.date])
+        ? STATE.simQueue.date
+        : (STATE.evalRes && STATE.evalRes.days[STATE.selectedDayIdx] ? STATE.evalRes.days[STATE.selectedDayIdx].date : null);
+      sa.date = (prefDay && logs[prefDay]) ? prefDay : dates[0];
+    }
+    var dayLog = logs[sa.date];
+    var allEvents = dayLog.agentTimeline || [];
+    var allAgents = dayLog.agents || [];
+
+    if (STATE.simOutdated) {
+      root.appendChild(el('div', { class: 'notice notice-warn', text: 'Simulation agent queue is out of date after input/settings changes. Re-run simulation to refresh.' }));
+    }
+
+    var ivMap = {};
+    var ivList = [];
+    for (var i = 0; i < allEvents.length; i++) {
+      var lbl = allEvents[i].intervalLabel;
+      if (!ivMap[lbl]) { ivMap[lbl] = true; ivList.push(lbl); }
+    }
+    ivList.sort();
+
+    var agentIds = allAgents.map(function (ag) { return ag.id; });
+    if (sa.agentId !== 'ALL' && agentIds.indexOf(sa.agentId) === -1) sa.agentId = 'ALL';
+
+    var totLogged = 0, totInBusy = 0, totObBusy = 0, totIdle = 0, totBrk = 0, totOff = 0;
+    for (var k = 0; k < allAgents.length; k++) {
+      totLogged += allAgents[k].loggedSec || 0;
+      totInBusy += allAgents[k].inboundBusySec || 0;
+      totObBusy += allAgents[k].outboundBusySec || 0;
+      totIdle += allAgents[k].idleSec || 0;
+      totBrk += allAgents[k].breakSec || 0;
+      totOff += allAgents[k].offPhoneSec || 0;
+    }
+
+    // Summary KPIs for selected day (Replication 1)
+    root.appendChild(el('div', { class: 'kpi-grid' }, [
+      makeKpi('Simulated Agents', fmtNum(allAgents.length, 0), 'Rep 1 · ' + sa.date),
+      makeKpi('Timeline Rows', fmtNum(allEvents.length, 0), 'Login / state / logout'),
+      makeKpi('Total Logged', fmtDurHMS(totLogged), 'All agents combined'),
+      makeKpi('Busy (IN + OB)', fmtDurHMS(totInBusy + totObBusy), 'IN ' + fmtDurHMS(totInBusy) + ' · OB ' + fmtDurHMS(totObBusy)),
+      makeKpi('Available (Idle)', fmtDurHMS(totIdle), 'Ready for calls'),
+      makeKpi('Break / Off-Phone', fmtDurHMS(totBrk + totOff), 'Brk ' + fmtDurHMS(totBrk) + ' · Off ' + fmtDurHMS(totOff))
+    ]));
+
+    // Filter controls for Agent Timeline
+    var daySel = el('select', { style: 'width:136px', onchange: function (e) { sa.date = e.target.value; sa.interval = 'ALL'; renderSimAgents(); } },
+      dates.map(function (dt) { return el('option', { value: dt, text: dt, selected: dt === sa.date }); }));
+    var agSel = el('select', { style: 'width:128px', onchange: function (e) { sa.agentId = e.target.value; renderTimelineTable(); } },
+      [['ALL', 'All agents']].concat(agentIds.map(function (id) { return [id, id]; }))
+        .map(function (o) { return el('option', { value: o[0], text: o[1], selected: sa.agentId === o[0] }); }));
+    var stateSel = el('select', { style: 'width:142px', onchange: function (e) { sa.state = e.target.value; renderTimelineTable(); } }, [
+      ['ALL', 'All states'], ['Available', 'Available'], ['Busy (IN)', 'Busy (IN)'], ['Busy (OB)', 'Busy (OB)'],
+      ['Break', 'Break'], ['Off-Phone', 'Off-Phone'], ['Login', 'Login'], ['Logout', 'Logout']
+    ].map(function (o) { return el('option', { value: o[0], text: o[1], selected: sa.state === o[0] }); }));
+    var ivSel = el('select', { style: 'width:118px', onchange: function (e) { sa.interval = e.target.value; renderTimelineTable(); } },
+      [['ALL', 'All intervals']].concat(ivList.map(function (v) { return [v, v]; }))
+        .map(function (o) { return el('option', { value: o[0], text: o[1], selected: sa.interval === o[0] }); }));
+    var qInput = el('input', {
+      type: 'text', placeholder: 'Search agent, call ref, or detail...',
+      style: 'width:250px', value: sa.query || '',
+      oninput: function (e) { sa.query = e.target.value; renderTimelineTable(); }
+    });
+
+    var tlHost = el('div');
+    var tlCountTag = el('span', { class: 'muted' });
+    root.appendChild(el('div', { class: 'panel' }, [
+      el('div', { class: 'panel-head' }, [
+        el('div', null, [
+          el('h2', { class: 'panel-title', text: 'Simulated Agent Queue — Exact Agent Timeline (Rep 1 · ' + sa.date + ')' }),
+          el('p', { class: 'panel-sub', text: 'Every agent state interval executed inside the simulation from Login through Available, Busy (IN/OB with exact call ref), Break, Off-Phone, and Logout.' })
+        ]),
+        tlCountTag
+      ]),
+      el('div', { class: 'row', style: 'flex-wrap:wrap;gap:10px;margin-bottom:10px' }, [
+        daySel, agSel, stateSel, ivSel, qInput
+      ]),
+      tlHost
+    ]));
+
+    function renderTimelineTable() {
+      clearNode(tlHost);
+      var needle = (sa.query || '').trim().toLowerCase();
+      var filtered = allEvents.filter(function (ev) {
+        if (sa.agentId !== 'ALL' && ev.agentId !== sa.agentId) return false;
+        if (sa.state !== 'ALL' && ev.state !== sa.state) return false;
+        if (sa.interval !== 'ALL' && ev.intervalLabel !== sa.interval) return false;
+        if (needle) {
+          var agTxt = (ev.agentId || '').toLowerCase();
+          var dtTxt = (ev.detail || '').toLowerCase();
+          var stTxt = (ev.state || '').toLowerCase();
+          if (agTxt.indexOf(needle) === -1 && dtTxt.indexOf(needle) === -1 && stTxt.indexOf(needle) === -1) return false;
+        }
+        return true;
+      });
+      tlCountTag.textContent = fmtNum(filtered.length, 0) + ' of ' + fmtNum(allEvents.length, 0) + ' events shown';
+
+      var rowNodes = filtered.map(function (ev) {
+        var stCls = (ev.state === 'Available' || ev.state === 'Login') ? 'st-met'
+          : (ev.state === 'Busy (IN)' || ev.state === 'Busy (OB)') ? 'st-warn'
+          : (ev.state === 'Logout') ? 'muted' : '';
+        return el('tr', null, [
+          el('td', { class: 'num', text: ev.agentId }),
+          el('td', { class: 'num', text: sa.date }),
+          el('td', { class: 'num', text: ev.intervalLabel }),
+          el('td', null, [el('span', { class: stCls, text: ev.state })]),
+          el('td', { class: 'num right', text: fmtClockHMS(ev.fromSec) }),
+          el('td', { class: 'num right', text: fmtClockHMS(ev.toSec) }),
+          el('td', { class: 'num right', text: ev.durationSec > 0 ? fmtDurHMS(ev.durationSec) : '0:00:00' }),
+          el('td', { class: 'num', text: ev.detail || '—' }),
+          el('td', { class: 'num right', text: String(ev.queueAtStart != null ? ev.queueAtStart : 0) })
+        ]);
+      });
+
+      var expRows = filtered.map(function (ev) {
+        return [
+          ev.agentId, sa.date, ev.intervalLabel, ev.state,
+          fmtClockHMS(ev.fromSec), fmtClockHMS(ev.toSec),
+          ev.durationSec > 0 ? fmtDurHMS(ev.durationSec) : '0:00:00',
+          ev.detail || '', ev.queueAtStart != null ? ev.queueAtStart : 0
+        ];
+      });
+
+      tlHost.appendChild(buildPagedTable({
+        id: 'simagents-events',
+        headers: [
+          { label: 'Agent ID', cls: '' }, { label: 'Date', cls: '' }, { label: 'Interval', cls: '' },
+          { label: 'State', cls: '' }, { label: 'From', cls: 'right' }, { label: 'To', cls: 'right' },
+          { label: 'Duration', cls: 'right' }, { label: 'Detail / Call Ref', cls: '' }, { label: 'Q @ Start', cls: 'right' }
+        ],
+        rowNodes: rowNodes,
+        exportRows: expRows,
+        exportName: 'queuelab-simulated-agent-timeline-' + sa.date,
+        sheetName: 'Agent Timeline',
+        defaultSize: 25
+      }));
+    }
+
+    renderTimelineTable();
+
+    // Daily summary panel per agent injected into this simulation day
+    var sumQInput = el('input', {
+      type: 'text', placeholder: 'Search agent ID (e.g. A001)...',
+      style: 'width:240px', value: sa.summaryQuery || '',
+      oninput: function (e) { sa.summaryQuery = e.target.value; renderSummaryTable(); }
+    });
+    var sumHost = el('div');
+    var sumCountTag = el('span', { class: 'muted' });
+    root.appendChild(el('div', { class: 'panel', style: 'margin-top:16px' }, [
+      el('div', { class: 'panel-head' }, [
+        el('div', null, [
+          el('h2', { class: 'panel-title', text: 'Simulated Agents — Daily Summary (Rep 1 · ' + sa.date + ')' }),
+          el('p', { class: 'panel-sub', text: 'Click an Agent ID to filter the exact timeline above, or review total calls handled, logged time breakdown (H:MM:SS), and occupancy.' })
+        ]),
+        sumCountTag
+      ]),
+      el('div', { class: 'row', style: 'flex-wrap:wrap;gap:10px;margin-bottom:10px' }, [
+        sumQInput
+      ]),
+      sumHost
+    ]));
+
+    function renderSummaryTable() {
+      clearNode(sumHost);
+      var aNeedle = (sa.summaryQuery || '').trim().toLowerCase();
+      var aFiltered = allAgents.filter(function (ag) {
+        if (!aNeedle) return true;
+        return (ag.id || '').toLowerCase().indexOf(aNeedle) !== -1;
+      });
+      sumCountTag.textContent = fmtNum(aFiltered.length, 0) + ' of ' + fmtNum(allAgents.length, 0) + ' agents shown';
+
+      var aRowNodes = aFiltered.map(function (ag) {
+        var shiftTxt = (ag.spans && ag.spans.length > 1)
+          ? ag.spans.map(function (sp) { return DT.fmtSecToHHMM(sp.start) + '–' + DT.fmtSecToHHMM(sp.end); }).join(', ')
+          : DT.fmtSecToHHMM(ag.startSec) + '–' + DT.fmtSecToHHMM(ag.endSec);
+        var brkTxt = (ag.breaks && ag.breaks.length > 0)
+          ? ag.breaks.map(function (b) { return (b.type ? b.type + ' ' : '') + DT.fmtSecToHHMM(b.start) + ' (' + Math.round((b.end - b.start) / 60) + 'm)'; }).join(', ')
+          : '—';
+        var agLink = el('button', {
+          class: 'btn btn-sm', style: 'padding:2px 7px;font-size:11px',
+          onclick: function () { sa.agentId = ag.id; agSel.value = ag.id; renderTimelineTable(); if (tlHost.scrollIntoView) tlHost.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+        }, [ag.id]);
+        return el('tr', null, [
+          el('td', { class: 'num' }, [agLink]),
+          el('td', { class: 'num', text: shiftTxt }),
+          el('td', { class: 'num', text: brkTxt }),
+          el('td', { class: 'num right', text: fmtNum(ag.inCalls, 0) }),
+          el('td', { class: 'num right', text: fmtNum(ag.obCalls, 0) }),
+          el('td', { class: 'num right', text: fmtDurHMS(ag.loggedSec) }),
+          el('td', { class: 'num right', text: fmtDurHMS(ag.inboundBusySec) }),
+          el('td', { class: 'num right', text: fmtDurHMS(ag.outboundBusySec) }),
+          el('td', { class: 'num right', text: fmtDurHMS(ag.breakSec) }),
+          el('td', { class: 'num right', text: fmtDurHMS(ag.offPhoneSec) }),
+          el('td', { class: 'num right', text: fmtDurHMS(ag.idleSec) }),
+          el('td', { class: 'num right', text: fmtDurHMS(ag.effectiveSec) }),
+          el('td', { class: 'num right', text: ag.occupancy != null ? fmtPct(ag.occupancy) : '—' })
+        ]);
+      });
+
+      var aExpRows = aFiltered.map(function (ag) {
+        var shiftTxt = (ag.spans && ag.spans.length > 1)
+          ? ag.spans.map(function (sp) { return DT.fmtSecToHHMM(sp.start) + '–' + DT.fmtSecToHHMM(sp.end); }).join(', ')
+          : DT.fmtSecToHHMM(ag.startSec) + '–' + DT.fmtSecToHHMM(ag.endSec);
+        var brkTxt = (ag.breaks && ag.breaks.length > 0)
+          ? ag.breaks.map(function (b) { return (b.type ? b.type + ' ' : '') + DT.fmtSecToHHMM(b.start) + ' (' + Math.round((b.end - b.start) / 60) + 'm)'; }).join(', ')
+          : '';
+        return [
+          ag.id, shiftTxt, brkTxt,
+          ag.inCalls, ag.obCalls,
+          fmtDurHMS(ag.loggedSec), fmtDurHMS(ag.inboundBusySec), fmtDurHMS(ag.outboundBusySec),
+          fmtDurHMS(ag.breakSec), fmtDurHMS(ag.offPhoneSec), fmtDurHMS(ag.idleSec),
+          fmtDurHMS(ag.effectiveSec),
+          ag.occupancy != null ? Number((ag.occupancy * 100).toFixed(2)) : ''
+        ];
+      });
+
+      sumHost.appendChild(buildPagedTable({
+        id: 'simagents-summary',
+        headers: [
+          { label: 'Agent ID', cls: '' }, { label: 'Shift', cls: '' }, { label: 'Planned Breaks', cls: '' },
+          { label: 'IN Calls', cls: 'right' }, { label: 'OB Calls', cls: 'right' },
+          { label: 'Logged', cls: 'right' }, { label: 'IN Busy', cls: 'right' }, { label: 'OB Busy', cls: 'right' },
+          { label: 'Break', cls: 'right' }, { label: 'Off-Phone', cls: 'right' }, { label: 'Idle', cls: 'right' },
+          { label: 'Eff Time', cls: 'right' }, { label: 'Occupancy', cls: 'right' }
+        ],
+        rowNodes: aRowNodes,
+        exportRows: aExpRows,
+        exportName: 'queuelab-simulated-agents-summary-' + sa.date,
+        sheetName: 'Simulated Agents',
+        defaultSize: 25
+      }));
+    }
+
+    renderSummaryTable();
   }
 
   function renderSchedules() {
@@ -7231,7 +7599,8 @@
   /* Navigation & Chrome */
   var VIEW_TITLES = {
     upload: 'Upload Data', mapping: 'Column Mapping', settings: 'Settings',
-    results: 'Results', planner: 'Daily Planner', simqueue: 'Simulated Queue', schedules: 'Schedules',
+    results: 'Results', planner: 'Daily Planner', simqueue: 'Simulated Queue',
+    simagents: 'Simulated Agent Queue', schedules: 'Schedules',
     live: 'Live Queue', calculator: 'Calculator', selftest: 'Self-test'
   };
   function updateChrome() {
@@ -7274,6 +7643,7 @@
       case 'results': renderResults(); break;
       case 'planner': renderPlanner(); break;
       case 'simqueue': renderSimQueue(); break;
+      case 'simagents': renderSimAgents(); break;
       case 'schedules': renderSchedules(); break;
       case 'live': renderLive(); break;
       case 'calculator': renderCalculator(); break;
