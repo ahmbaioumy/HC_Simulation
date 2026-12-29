@@ -1005,7 +1005,7 @@
       return {
         model: 'ERLANG_A', status: 'OK', stable: true, agents: c, erlangs: 0,
         pw: 0, pAbandon: 0, pAnswer: 1, pAnsInT: 1, pShortAbn: 0, pAbnAfterT: 0,
-        sl: 1, answerPct: 1, abandonPct: 0, asa: 0, occupancy: 0,
+        sl: 1, answerPct: 1, abandonPct: 0, asa: 0, occupancy: 0, offeredOccupancy: 0, realizedOccupancy: 0,
         slDef: slDef || 'A', carriedErlangs: 0, meanQueueLen: 0, waitAllMean: 0
       };
     }
@@ -1015,6 +1015,7 @@
         pw: 1, pAbandon: 1, pAnswer: 0, pAnsInT: 0, pShortAbn: 1 - Math.exp(-sT / Math.max(EPS, avgPatience)),
         pAbnAfterT: Math.exp(-T / Math.max(EPS, avgPatience)),
         sl: 0, answerPct: 0, abandonPct: 1, asa: null, occupancy: null,
+        offeredOccupancy: c > 0 ? a / c : null, realizedOccupancy: null,
         slDef: slDef || 'A', carriedErlangs: 0, meanQueueLen: a * avgPatience / iv, waitAllMean: avgPatience
       };
     }
@@ -1239,7 +1240,9 @@
       pw: pw, pAbandon: pAbandon, pAnswer: pAnswer, pAnsInT: pAnsInT,
       pShortAbn: pShortAbn, pAbnInT: pAbnInT, pAbnAfterT: pAbnAfterT,
       sl: slObj.sl, answerPct: slObj.answerPct, abandonPct: pAbandon,
-      asa: asa, occupancy: occ, slDef: slObj.slDef,
+      asa: asa, occupancy: occ,
+      offeredOccupancy: nAgents > 0 ? a / nAgents : null, realizedOccupancy: occ,
+      slDef: slObj.slDef,
       carriedErlangs: carriedErlangs, meanQueueLen: meanLq, waitAllMean: waitAllMean
     };
   }
@@ -1253,7 +1256,8 @@
       return {
         model: 'ERLANG_B', status: 'OK', stable: true, agents: nAgents, erlangs: 0,
         pw: 0, pAbandon: 0, pAnswer: 1, pAnsInT: 1, pShortAbn: 0, pAbnInT: 0, pAbnAfterT: 0,
-        sl: 1, answerPct: 1, abandonPct: 0, asa: 0, occupancy: 0, slDef: slDef || 'A',
+        sl: 1, answerPct: 1, abandonPct: 0, asa: 0, occupancy: 0,
+        offeredOccupancy: 0, realizedOccupancy: 0, slDef: slDef || 'A',
         carriedErlangs: 0, note: 'No waiting queue; blocked calls are lost immediately at t=0.'
       };
     }
@@ -1261,14 +1265,16 @@
     var pAnswer = 1 - pBlock;
     var carried = a * pAnswer;
     var occ = nAgents > 0 ? clamp(carried / nAgents, 0, 1) : null;
+    var offOcc = nAgents > 0 ? (a / nAgents) : null;
     // Blocked calls never wait in queue, so answeredInT = pAnswer, abnAfterT = 0
     var slObj = computeServiceLevel(slDef, 1, pAnswer, pAnswer, 0, 0);
     return {
       model: 'ERLANG_B', status: 'OK', stable: true, agents: nAgents, erlangs: a,
-      pw: 0, pAbandon: pBlock, pAnswer: pAnswer, pAnsInT: pAnswer,
+      pw: 0, pAbandon: pBlock, pBlock: pBlock, pAnswer: pAnswer, pAnsInT: pAnswer,
       pShortAbn: 0, pAbnInT: pBlock, pAbnAfterT: 0,
-      sl: slObj.sl, answerPct: slObj.answerPct, abandonPct: pBlock,
-      asa: pAnswer > 0 ? 0 : null, occupancy: occ, slDef: slObj.slDef,
+      sl: slObj.sl, answerPct: slObj.answerPct, abandonPct: pBlock, blockPct: pBlock,
+      asa: pAnswer > 0 ? 0 : null, occupancy: occ,
+      offeredOccupancy: offOcc, realizedOccupancy: occ, slDef: slObj.slDef,
       carriedErlangs: carried,
       note: 'Erlang B has no queue: Def B and C equal 100% of answered calls.'
     };
@@ -1284,15 +1290,21 @@
       return {
         model: 'ERLANG_C', status: 'OK', stable: true, agents: nAgents, erlangs: 0,
         pw: 0, pAbandon: 0, pAnswer: 1, pAnsInT: 1, pShortAbn: 0, pAbnInT: 0, pAbnAfterT: 0,
-        sl: 1, answerPct: 1, abandonPct: 0, asa: 0, occupancy: 0, slDef: slDef || 'A', carriedErlangs: 0
+        sl: 1, answerPct: 1, abandonPct: 0, asa: 0, occupancy: 0,
+        offeredOccupancy: 0, realizedOccupancy: 0, slDef: slDef || 'A', carriedErlangs: 0
       };
     }
     if (nAgents <= a) {
+      var unstOffOcc = nAgents > 0 ? (a / nAgents) : null;
       return {
-        model: 'ERLANG_C', status: 'UNSTABLE', stable: false, agents: nAgents, erlangs: a,
-        pw: 1, pAbandon: 0, pAnswer: 1, pAnsInT: 0, pShortAbn: 0, pAbnInT: 0, pAbnAfterT: 0,
-        sl: 0, answerPct: 1, abandonPct: 0, asa: null, occupancy: 1, slDef: slDef || 'A',
-        carriedErlangs: nAgents, note: 'Unstable queue (c <= a): infinite wait under Erlang C.'
+        model: 'ERLANG_C', status: nAgents > 0 ? 'UNSTABLE' : 'NO_AGENTS', stable: false, agents: nAgents, erlangs: a,
+        pw: 1, pAbandon: 0, pAnswer: nAgents > 0 ? 1 : 0, pAnsInT: 0, pShortAbn: 0, pAbnInT: 0, pAbnAfterT: 0,
+        sl: 0, answerPct: nAgents > 0 ? 1 : 0, abandonPct: 0, asa: null,
+        occupancy: null, offeredOccupancy: unstOffOcc, realizedOccupancy: null, slDef: slDef || 'A',
+        carriedErlangs: nAgents,
+        note: nAgents > 0
+          ? 'Unstable queue (c <= a): offered occupancy ' + (unstOffOcc * 100).toFixed(2) + '%; no finite steady-state realized occupancy or ASA under Erlang C.'
+          : 'No agents staffed (c = 0): division by zero avoided; offered occupancy undefined.'
       };
     }
     var pw = erlangC(nAgents, a);
@@ -1305,7 +1317,8 @@
       model: 'ERLANG_C', status: 'OK', stable: true, agents: nAgents, erlangs: a,
       pw: pw, pAbandon: 0, pAnswer: 1, pAnsInT: pAnsInT,
       pShortAbn: 0, pAbnInT: 0, pAbnAfterT: 0,
-      sl: slObj.sl, answerPct: 1, abandonPct: 0, asa: asa, occupancy: occ,
+      sl: slObj.sl, answerPct: 1, abandonPct: 0, asa: asa,
+      occupancy: occ, offeredOccupancy: a / nAgents, realizedOccupancy: occ,
       slDef: slObj.slDef, carriedErlangs: a
     };
   }
@@ -1323,7 +1336,8 @@
       return {
         model: 'ERLANG_AMAX', status: 'OK', stable: true, agents: nAgents, erlangs: 0,
         pw: 0, pAbandon: 0, pAnswer: 1, pAnsInT: 1, pShortAbn: 0, pAbnInT: 0, pAbnAfterT: 0,
-        sl: 1, answerPct: 1, abandonPct: 0, asa: 0, occupancy: 0, slDef: slDef || 'A', carriedErlangs: 0
+        sl: 1, answerPct: 1, abandonPct: 0, asa: 0, occupancy: 0,
+        offeredOccupancy: 0, realizedOccupancy: 0, slDef: slDef || 'A', carriedErlangs: 0
       };
     }
     if (nAgents < 1) {
@@ -1334,7 +1348,8 @@
         model: 'ERLANG_AMAX', status: 'NO_AGENTS', stable: false, agents: 0, erlangs: a,
         pw: 1, pAbandon: 1, pAnswer: 0, pAnsInT: 0, pShortAbn: shortAll,
         pAbnInT: D <= T ? 1 : 0, pAbnAfterT: afterT,
-        sl: sl0.sl, answerPct: sl0.answerPct, abandonPct: 1, asa: null, occupancy: null,
+        sl: sl0.sl, answerPct: sl0.answerPct, abandonPct: 1, asa: null,
+        occupancy: null, offeredOccupancy: null, realizedOccupancy: null,
         slDef: sl0.slDef, carriedErlangs: 0
       };
     }
@@ -1427,7 +1442,9 @@
       pw: clamp(pWait, 0, 1), pAbandon: clamp(pAbandon, 0, 1), pAnswer: pAnswer,
       pAnsInT: pAnsInT, pShortAbn: pShortAbn, pAbnInT: pAbnInT, pAbnAfterT: pAbnAfterT,
       sl: slObj.sl, answerPct: slObj.answerPct, abandonPct: clamp(pAbandon, 0, 1),
-      asa: asa, occupancy: occ, slDef: slObj.slDef, carriedErlangs: carriedErlangs
+      asa: asa, occupancy: occ,
+      offeredOccupancy: nAgents > 0 ? a / nAgents : null, realizedOccupancy: occ,
+      slDef: slObj.slDef, carriedErlangs: carriedErlangs
     };
   }
 
@@ -1470,15 +1487,19 @@
     if (res.erlangs > 0) {
       if (mode === 'ANSWER') {
         if (res.answerPct == null || res.answerPct < targetAnswer - 1e-12) fails.push('Answer %');
+      } else if (mode === 'SLA') {
+        if (res.sl == null || res.sl < targetSL - 1e-12) fails.push('SL');
+      } else if (mode === 'ASA') {
+        if (res.asa == null || res.asa > targetASA + 1e-12) fails.push('ASA');
       } else {
         if (res.sl == null || res.sl < targetSL - 1e-12) fails.push('SL');
         if (res.asa == null || res.asa > targetASA + 1e-12) fails.push('ASA');
       }
       if (occCapEnabled && res.agents > 0) {
-        var totalOcc = (res.carriedErlangs + obE) / (res.agents + obE);
-        // Note: if outboundErlangs is handled inside a separate reserve pool, check inbound pool occupancy
-        var checkOcc = obE > 0 ? totalOcc : res.occupancy;
-        if (checkOcc == null || checkOcc > occCap + 1e-12) fails.push('Occupancy');
+        // Staffing occupancy ceiling uses OFFERED occupancy (workload / available agents)
+        var offeredOcc = res.offeredOccupancy != null ? res.offeredOccupancy : (res.erlangs / res.agents);
+        var totalOfferedOcc = obE > 0 ? ((res.erlangs + obE) / (res.agents + obE)) : offeredOcc;
+        if (totalOfferedOcc == null || totalOfferedOcc > occCap + 1e-12) fails.push('Occupancy');
       }
     }
     return fails;
@@ -1504,29 +1525,30 @@
     if (mode === 'ANSWER' && targetAnswer > 1 + 1e-9) {
       return { status: 'INFEASIBLE', reason: 'Answer % target cannot exceed 100%.', reqAgents: null, reqFractional: null, bindingConstraint: 'Target invalid', bindingConstraints: ['Target invalid'], erlangs: a };
     }
-    if (mode !== 'ANSWER' && targetSL > 1 + 1e-9) {
+    if (mode !== 'ANSWER' && mode !== 'ASA' && targetSL > 1 + 1e-9) {
       return { status: 'INFEASIBLE', reason: 'SL target cannot exceed 100%.', reqAgents: null, reqFractional: null, bindingConstraint: 'Target invalid', bindingConstraints: ['Target invalid'], erlangs: a };
     }
-    if (mode !== 'ANSWER' && targetASA < 0) {
+    if (mode !== 'ANSWER' && mode !== 'SLA' && targetASA < 0) {
       return { status: 'INFEASIBLE', reason: 'ASA target cannot be negative.', reqAgents: null, reqFractional: null, bindingConstraint: 'Target invalid', bindingConstraints: ['Target invalid'], erlangs: a };
     }
     if (occCapEnabled && (occCap <= 0 || occCap > 1)) {
       return { status: 'INFEASIBLE', reason: 'Occupancy cap must be between 0% and 100% (exclusive of 0).', reqAgents: null, reqFractional: null, bindingConstraint: 'Occupancy cap invalid', bindingConstraints: ['Occupancy cap invalid'], erlangs: a };
     }
-    if (a > 0 && mode !== 'ANSWER' && targetSL >= 1 - 1e-12 && opts.slDef !== 'B' && opts.slDef !== 'C') {
+    if (a > 0 && mode !== 'ANSWER' && mode !== 'ASA' && targetSL >= 1 - 1e-12 && opts.slDef !== 'B' && opts.slDef !== 'C') {
       var defLabel = (opts.slDef === 'D') ? 'Def D' : 'Def A';
       return { status: 'INFEASIBLE', reason: 'Exact 100% SL (' + defLabel + ') is unreachable with finite agents under random arrivals.', reqAgents: null, reqFractional: null, bindingConstraint: 'SL', bindingConstraints: ['SL'], erlangs: a };
     }
     if (a > 0 && mode === 'ANSWER' && targetAnswer >= 1 - 1e-12 && opts.model !== 'ERLANG_C') {
       return { status: 'INFEASIBLE', reason: 'Exact 100% Answer % is unreachable with finite agents when callers can block/abandon.', reqAgents: null, reqFractional: null, bindingConstraint: 'Answer %', bindingConstraints: ['Answer %'], erlangs: a };
     }
-    if (a > 0 && mode !== 'ANSWER' && targetASA <= 0 && (opts.model || 'ERLANG_AMAX') !== 'ERLANG_B') {
+    if (a > 0 && mode !== 'ANSWER' && mode !== 'SLA' && targetASA <= 0 && (opts.model || 'ERLANG_AMAX') !== 'ERLANG_B') {
       return { status: 'INFEASIBLE', reason: 'ASA <= 0s is unreachable with positive traffic in a queueing model.', reqAgents: null, reqFractional: null, bindingConstraint: 'ASA', bindingConstraints: ['ASA'], erlangs: a };
     }
     if (a <= 0) {
       var zeroRes = evaluateModel(Object.assign({}, opts, { agents: minStaff }));
       return {
         status: 'OK', reqAgents: minStaff, reqFractional: minStaff,
+        reqAgentsWithoutMin: 0,
         bindingConstraint: minStaff > 0 ? 'Minimum staffing' : 'None (zero volume)',
         bindingConstraints: minStaff > 0 ? ['Minimum staffing'] : [],
         erlangs: 0, metrics: zeroRes
@@ -1577,7 +1599,9 @@
       }
       if (canGoLower) {
         bindingList.push('Minimum staffing');
-        reqNoMin = cCheck;
+        // Compute true required agents independently without minimum staffing floor
+        var noMinRes = requiredStaffing(Object.assign({}, opts, { minStaffEnabled: false, minStaff: 0 }));
+        reqNoMin = (noMinRes && noMinRes.status === 'OK' && noMinRes.reqAgents != null) ? noMinRes.reqAgents : cCheck;
       }
     }
 
@@ -1585,20 +1609,38 @@
     if (bindingList.length === 0) {
       var prev = found - 1;
       if (prev >= 0) {
+        var obE = Math.max(0, opts.outboundErlangs || 0);
         var rPrev = evaluateModel(Object.assign({}, opts, { agents: prev }));
-        var prevFails = checkConstraints(rPrev, opts, opts.outboundErlangs || 0);
+        var prevFails = checkConstraints(rPrev, opts, obE);
         bindingList = prevFails.length > 0 ? prevFails : [mode === 'ANSWER' ? 'Answer %' : 'SL'];
-        // Linear fractional interpolation on the primary binding metric
-        var primary = bindingList[0];
-        if (primary === 'SL' && rPrev.sl != null && foundRes.sl != null && foundRes.sl > rPrev.sl) {
-          reqFractional = prev + clamp((targetSL - rPrev.sl) / (foundRes.sl - rPrev.sl), 0, 1);
-        } else if (primary === 'Answer %' && rPrev.answerPct != null && foundRes.answerPct != null && foundRes.answerPct > rPrev.answerPct) {
-          reqFractional = prev + clamp((targetAnswer - rPrev.answerPct) / (foundRes.answerPct - rPrev.answerPct), 0, 1);
-        } else if (primary === 'ASA' && rPrev.asa != null && foundRes.asa != null && rPrev.asa > foundRes.asa) {
-          reqFractional = prev + clamp((rPrev.asa - targetASA) / (rPrev.asa - foundRes.asa), 0, 1);
-        } else if (primary === 'Occupancy' && rPrev.occupancy != null && foundRes.occupancy != null && rPrev.occupancy > foundRes.occupancy) {
-          reqFractional = prev + clamp((rPrev.occupancy - occCap) / (rPrev.occupancy - foundRes.occupancy), 0, 1);
+        // Linear fractional interpolation across ALL active binding constraints (never underestimate any constraint)
+        var maxFrac = prev;
+        var anyInterp = false;
+        for (var bi = 0; bi < bindingList.length; bi++) {
+          var bName = bindingList[bi];
+          var cand = null;
+          if (bName === 'SL' && rPrev.sl != null && foundRes.sl != null && foundRes.sl > rPrev.sl) {
+            cand = prev + clamp((targetSL - rPrev.sl) / (foundRes.sl - rPrev.sl), 0, 1);
+          } else if (bName === 'Answer %' && rPrev.answerPct != null && foundRes.answerPct != null && foundRes.answerPct > rPrev.answerPct) {
+            cand = prev + clamp((targetAnswer - rPrev.answerPct) / (foundRes.answerPct - rPrev.answerPct), 0, 1);
+          } else if (bName === 'ASA' && rPrev.asa != null && foundRes.asa != null && rPrev.asa > foundRes.asa) {
+            cand = prev + clamp((rPrev.asa - targetASA) / (rPrev.asa - foundRes.asa), 0, 1);
+          } else if (bName === 'Occupancy') {
+            var occPrev = obE > 0
+              ? (rPrev.agents + obE > 0 ? (rPrev.erlangs + obE) / (rPrev.agents + obE) : null)
+              : (rPrev.offeredOccupancy != null ? rPrev.offeredOccupancy : (rPrev.agents > 0 ? rPrev.erlangs / rPrev.agents : null));
+            var occFound = obE > 0
+              ? (foundRes.agents + obE > 0 ? (foundRes.erlangs + obE) / (foundRes.agents + obE) : null)
+              : (foundRes.offeredOccupancy != null ? foundRes.offeredOccupancy : (foundRes.agents > 0 ? foundRes.erlangs / foundRes.agents : null));
+            if (occPrev != null && occFound != null && occPrev > occFound) {
+              cand = prev + clamp((occPrev - occCap) / (occPrev - occFound), 0, 1);
+            }
+          }
+          if (cand != null && isFinite(cand)) {
+            if (!anyInterp || cand > maxFrac) { maxFrac = cand; anyInterp = true; }
+          }
         }
+        reqFractional = anyInterp ? maxFrac : found;
       } else {
         bindingList = [mode === 'ANSWER' ? 'Answer %' : 'SL'];
       }
@@ -1706,6 +1748,12 @@
     var targetAnswer = settings.targetAnswer != null ? settings.targetAnswer : 0.9;
     if (mode === 'ANSWER') {
       return m.answerPct != null && m.answerPct >= targetAnswer - 1e-12;
+    }
+    if (mode === 'SLA') {
+      return m.sl != null && m.sl >= targetSL - 1e-12;
+    }
+    if (mode === 'ASA') {
+      return m.asa != null && m.asa <= targetASA + 1e-12;
     }
     var okSL = m.sl != null && m.sl >= targetSL - 1e-12;
     var okASA = m.asa != null && m.asa <= targetASA + 1e-12;
@@ -1967,7 +2015,10 @@
     var dist = o.distribution || 'exponential';
     var cv = o.lognormalCV != null ? Number(o.lognormalCV) : 0.6;
     var ivSec = o.intervalSec > 0 ? o.intervalSec : 1800;
+    var model = String(o.model || 'ERLANG_AMAX').toUpperCase();
     var rng = mulberry32(seed >>> 0);
+    // Separate patience RNG preserves CRN arrival/service streams across models
+    var patRng = mulberry32((seed ^ 0x51F2A3B1) >>> 0);
     var normFn = makeNormalSampler(rng);
     var calls = [];
     var id = 1;
@@ -1980,7 +2031,8 @@
       var effEnd = Math.min(ivEnd, closeSec);
       var vol = Math.max(0, Number(iv.calls) || 0);
       var aht = Math.max(0, Number(iv.aht) || 0);
-      var maxPat = iv.maxPatience != null ? Number(iv.maxPatience) : 180;
+      var maxPat = iv.maxPatience != null ? Number(iv.maxPatience) : (o.defaultMaxPatience != null ? Number(o.defaultMaxPatience) : 180);
+      var avgPat = iv.avgPatience != null ? Number(iv.avgPatience) : (o.defaultAvgPatience != null ? Number(o.defaultAvgPatience) : Math.max(1, maxPat * 0.5));
       if (vol <= 0 || aht <= 0) continue;
 
       var lambda = vol / ivSec; // calls per second
@@ -1990,11 +2042,15 @@
         if (t >= effEnd) break;
         var svc = dist === 'lognormal' ? lognormalSample(normFn, aht, cv) : expSample(rng, aht);
         if (svc < 0.5) svc = 0.5;
+        var pat = Math.max(0, maxPat); // ERLANG_AMAX default: exact deterministic max patience
+        if (model === 'ERLANG_C') pat = Infinity;
+        else if (model === 'ERLANG_B') pat = 0;
+        else if (model === 'ERLANG_A') pat = avgPat > 0 ? expSample(patRng, avgPat) : 0;
         calls.push({
           id: id++,
           arrival: t,
           service: svc,
-          patience: Math.max(0, maxPat), // exact deterministic max patience (A-Max)
+          patience: pat,
           intervalIdx: i
         });
       }
@@ -2072,6 +2128,59 @@
     var occCapEnabled = Boolean(simOpts.occCapEnabled);
     var occCap = simOpts.occCap != null ? K.clamp(Number(simOpts.occCap), 0.01, 1) : 0.85;
     var offRng = mulberry32(hashSeed(simOpts.seed || 1, daySpec.dayIdx || 0, 777));
+    var occFpTolerance = 1e-9;
+    var busyAccrualMult = (simOpts && simOpts._debugDoubleCountBusy) ? 2 : 1;
+    function evaluateRawRealizedOccupancy(num, den, ctx) {
+      var c = ctx || {};
+      if (typeof num !== 'number' || typeof den !== 'number' || !isFinite(num) || !isFinite(den)) {
+        return {
+          rawOccupancy: null, occupancy: null, valid: false, integrityError: true, withinToleranceExcess: false,
+          diagnostic: Object.assign({ scope: c.scope || 'interval', numeratorSec: num, denominatorSec: den, rawOccupancy: null, excess: null, reason: 'Non-finite realized occupancy numerator or denominator.' }, c)
+        };
+      }
+      if (Math.abs(num) <= occFpTolerance && Math.abs(den) <= occFpTolerance) {
+        return { rawOccupancy: null, occupancy: null, valid: true, integrityError: false, withinToleranceExcess: false, diagnostic: null };
+      }
+      if (den <= 0 && num > occFpTolerance) {
+        return {
+          rawOccupancy: Infinity, occupancy: Infinity, valid: false, integrityError: true, withinToleranceExcess: false,
+          diagnostic: Object.assign({ scope: c.scope || 'interval', numeratorSec: num, denominatorSec: den, rawOccupancy: Infinity, excess: Infinity, reason: 'Positive busy time (' + num.toFixed(3) + 's) with zero/non-positive available denominator (' + den.toFixed(3) + 's).' }, c)
+        };
+      }
+      if (den <= 0) {
+        return { rawOccupancy: null, occupancy: null, valid: true, integrityError: false, withinToleranceExcess: false, diagnostic: null };
+      }
+      var raw = num / den;
+      if (raw < -occFpTolerance || !isFinite(raw)) {
+        return {
+          rawOccupancy: raw, occupancy: null, valid: false, integrityError: true, withinToleranceExcess: false,
+          diagnostic: Object.assign({ scope: c.scope || 'interval', numeratorSec: num, denominatorSec: den, rawOccupancy: raw, excess: raw, reason: 'Negative or non-finite realized occupancy.' }, c)
+        };
+      }
+      if (raw < 0) raw = 0;
+      if (raw <= 1) {
+        return { rawOccupancy: raw, occupancy: raw, valid: true, integrityError: false, withinToleranceExcess: false, diagnostic: null };
+      }
+      var excess = raw - 1;
+      if (excess <= occFpTolerance) {
+        return { rawOccupancy: raw, occupancy: 1, valid: true, integrityError: false, withinToleranceExcess: true, diagnostic: null };
+      }
+      return {
+        rawOccupancy: raw, occupancy: raw, valid: false, integrityError: true, withinToleranceExcess: false,
+        diagnostic: Object.assign({
+          scope: c.scope || 'interval',
+          date: c.date || null,
+          intervalIdx: c.intervalIdx != null ? c.intervalIdx : null,
+          intervalLabel: c.intervalLabel || null,
+          agentId: c.agentId || null,
+          numeratorSec: num,
+          denominatorSec: den,
+          rawOccupancy: raw,
+          excess: excess,
+          reason: 'Realized occupancy ' + (raw * 100).toFixed(4) + '% exceeds 100% beyond tolerance (' + occFpTolerance + ').'
+        }, c)
+      };
+    }
 
     var rawAgents = (daySpec.agents && daySpec.agents.length > 0)
       ? daySpec.agents
@@ -2113,7 +2222,7 @@
       ivStats.push({
         intervalIdx: i,
         startSec: intervals[i].startSec != null ? intervals[i].startSec : openSec + i * ivSec,
-        offered: 0, answered: 0, answeredInT: 0, abandoned: 0, shortAbandons: 0, abandonedAfterT: 0,
+        offered: 0, answered: 0, answeredInT: 0, blocked: 0, abandoned: 0, shortAbandons: 0, abandonedAfterT: 0,
         waitSumAns: 0, maxWait: 0, inQueueEnd: 0,
         inboundHandleSec: 0, outboundHandleSec: 0, effectiveAgentSec: 0, scheduledAgentSec: 0,
         outboundCalls: 0
@@ -2129,7 +2238,9 @@
     }
 
     // Track state duration accurately clipped to [openSec, closeSec] for interval occupancy denominators
-    function addTimeToIntervals(t0, t1, field) {
+    var ivAgentTrack = [];
+    for (var iat = 0; iat < nIv; iat++) ivAgentTrack.push({});
+    function addTimeToIntervals(t0, t1, field, agId) {
       var a = Math.max(openSec, t0);
       var b = Math.min(closeSec, t1);
       if (b <= a) return;
@@ -2140,7 +2251,16 @@
       for (var k = sIdx; k <= eIdx; k++) {
         var segStart = Math.max(a, openSec + k * ivSec);
         var segEnd = Math.min(b, openSec + (k + 1) * ivSec);
-        if (segEnd > segStart) ivStats[k][field] += (segEnd - segStart);
+        var addDur = segEnd - segStart;
+        if (addDur > 0) {
+          var mult = (field === 'inboundHandleSec' || field === 'outboundHandleSec') ? busyAccrualMult : 1;
+          ivStats[k][field] += addDur * mult;
+          if (agId && ivAgentTrack[k]) {
+            if (!ivAgentTrack[k][agId]) ivAgentTrack[k][agId] = { busy: 0, eff: 0 };
+            if (field === 'inboundHandleSec' || field === 'outboundHandleSec') ivAgentTrack[k][agId].busy += addDur * mult;
+            else if (field === 'effectiveAgentSec') ivAgentTrack[k][agId].eff += addDur;
+          }
+        }
       }
     }
 
@@ -2157,14 +2277,14 @@
       if (prev !== newState || sameActiveRestart) {
         var dt = t - ag.lastStateChange;
         if (dt > 0) {
-          if (prev === 'IDLE') { ag.idleSec += dt; addTimeToIntervals(ag.lastStateChange, t, 'effectiveAgentSec'); }
-          else if (prev === 'ON_CALL') { ag.inboundBusySec += dt; addTimeToIntervals(ag.lastStateChange, t, 'effectiveAgentSec'); addTimeToIntervals(ag.lastStateChange, t, 'inboundHandleSec'); }
-          else if (prev === 'OUTBOUND') { ag.outboundBusySec += dt; addTimeToIntervals(ag.lastStateChange, t, 'effectiveAgentSec'); addTimeToIntervals(ag.lastStateChange, t, 'outboundHandleSec'); }
+          if (prev === 'IDLE') { ag.idleSec += dt; addTimeToIntervals(ag.lastStateChange, t, 'effectiveAgentSec', ag.id); }
+          else if (prev === 'ON_CALL') { ag.inboundBusySec += dt * busyAccrualMult; addTimeToIntervals(ag.lastStateChange, t, 'effectiveAgentSec', ag.id); addTimeToIntervals(ag.lastStateChange, t, 'inboundHandleSec', ag.id); }
+          else if (prev === 'OUTBOUND') { ag.outboundBusySec += dt * busyAccrualMult; addTimeToIntervals(ag.lastStateChange, t, 'effectiveAgentSec', ag.id); addTimeToIntervals(ag.lastStateChange, t, 'outboundHandleSec', ag.id); }
           else if (prev === 'BREAK') { ag.breakSec += dt; }
           else if (prev === 'OFF_PHONE') { ag.offPhoneSec += dt; }
           if (prev !== 'OFF_SHIFT') {
             ag.totalLoggedSec += dt;
-            addTimeToIntervals(ag.lastStateChange, t, 'scheduledAgentSec');
+            addTimeToIntervals(ag.lastStateChange, t, 'scheduledAgentSec', ag.id);
           }
         }
         if (trackCalls && agentStateEvents) {
@@ -2254,7 +2374,7 @@
       var hh = Math.floor(s0 / 3600) % 24, mm = Math.floor((s0 % 3600) / 60);
       return String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
     }
-    var offered = 0, answered = 0, answeredInT = 0, abandoned = 0, shortAbandons = 0, abandonedAfterT = 0;
+    var offered = 0, answered = 0, answeredInT = 0, blocked = 0, abandoned = 0, shortAbandons = 0, abandonedAfterT = 0;
     var waitSumAns = 0, maxWait = 0, maxQueueLen = 0, outboundHandled = 0;
     var callStatus = {}; // id -> 'WAITING' | 'SERVED' | 'ABANDONED'
 
@@ -2573,6 +2693,10 @@
           offered++;
           ivStats[p.intervalIdx].offered++;
           var idleAg = findLongestIdleAgent(t);
+          var effPat = p.patience;
+          var simModel = String(simOpts.model || '').toUpperCase();
+          if (simModel === 'ERLANG_C') effPat = Infinity;
+          else if (simModel === 'ERLANG_B') effPat = 0;
           if (trackCalls) {
             var inRec = {
               ref: 'IN-call-' + String(p.id).padStart(2, '0'),
@@ -2585,7 +2709,7 @@
               endSec: null,
               waitSec: null,
               serviceSec: p.service,
-              patienceSec: p.patience,
+              patienceSec: isFinite(effPat) ? effPat : null,
               queueAtArr: fifo.length,
               inSL: null,
               status: 'In Queue',
@@ -2596,29 +2720,45 @@
           }
           if (idleAg && fifo.length === 0) {
             startCallOnAgent(idleAg, p, t);
-          } else if (p.patience <= 0) {
-            // Immediate abandonment (Erlang B limit)
-            callStatus[p.id] = 'ABANDONED';
-            abandoned++;
-            ivStats[p.intervalIdx].abandoned++;
-            if (shortAbnSec >= 0) { shortAbandons++; ivStats[p.intervalIdx].shortAbandons++; }
-            if (0 > targetSLSec) { abandonedAfterT++; ivStats[p.intervalIdx].abandonedAfterT++; }
-            if (trackCalls && inCallLog[p.id]) {
-              inCallLog[p.id].endSec = t;
-              inCallLog[p.id].waitSec = 0;
-              inCallLog[p.id].inSL = false;
-              inCallLog[p.id].status = shortAbnSec >= 0 ? 'Short Abn' : 'Abandoned';
-            }
-            if (recordLog && eventLog.length < maxLogEvents) {
-              eventLog.push({ t: t, type: 'ABN', callId: p.id, wait: 0, q: fifo.length });
+          } else if (effPat <= 0) {
+            if (simModel === 'ERLANG_B') {
+              // Erlang B: immediate blocking (NO queue entry, NO abandonment, NO short abandon)
+              callStatus[p.id] = 'BLOCKED';
+              blocked++;
+              ivStats[p.intervalIdx].blocked++;
+              if (trackCalls && inCallLog[p.id]) {
+                inCallLog[p.id].endSec = t;
+                inCallLog[p.id].waitSec = 0;
+                inCallLog[p.id].inSL = false;
+                inCallLog[p.id].status = 'Blocked';
+              }
+              if (recordLog && eventLog.length < maxLogEvents) {
+                eventLog.push({ t: t, type: 'BLK', callId: p.id, wait: 0, q: 0 });
+              }
+            } else {
+              // Immediate abandonment (Erlang A / A-Max with maxPatience = 0)
+              callStatus[p.id] = 'ABANDONED';
+              abandoned++;
+              ivStats[p.intervalIdx].abandoned++;
+              if (shortAbnSec >= 0) { shortAbandons++; ivStats[p.intervalIdx].shortAbandons++; }
+              if (0 > targetSLSec) { abandonedAfterT++; ivStats[p.intervalIdx].abandonedAfterT++; }
+              if (trackCalls && inCallLog[p.id]) {
+                inCallLog[p.id].endSec = t;
+                inCallLog[p.id].waitSec = 0;
+                inCallLog[p.id].inSL = false;
+                inCallLog[p.id].status = shortAbnSec >= 0 ? 'Short Abn' : 'Abandoned';
+              }
+              if (recordLog && eventLog.length < maxLogEvents) {
+                eventLog.push({ t: t, type: 'ABN', callId: p.id, wait: 0, q: fifo.length });
+              }
             }
           } else {
             callStatus[p.id] = 'WAITING';
             fifo.push(p);
             if (fifo.length > maxQueueLen) maxQueueLen = fifo.length;
-            schedule(t + p.patience, 'ABANDON', p);
+            if (isFinite(effPat)) schedule(t + effPat, 'ABANDON', p);
             if (recordLog && eventLog.length < maxLogEvents) {
-              eventLog.push({ t: t, type: 'ARR_Q', callId: p.id, patience: p.patience, q: fifo.length });
+              eventLog.push({ t: t, type: 'ARR_Q', callId: p.id, patience: isFinite(effPat) ? effPat : null, q: fifo.length });
             }
           }
           break;
@@ -2665,45 +2805,109 @@
       ivStats[fifo[rq].intervalIdx].inQueueEnd++;
     }
 
-    // Aggregate totals & compute selected SL definition (CRITICAL CORRECTION: uses slDef, NOT hardcoded A!)
+    // Aggregate totals & compute selected SL definition + raw realized occupancy integrity checks (NO silent 100% clamp)
     var totInHandle = 0, totOutHandle = 0, totEff = 0, totSched = 0;
+    var integrityDiagnostics = [];
     var ivOut = ivStats.map(function (st) {
       totInHandle += st.inboundHandleSec;
       totOutHandle += st.outboundHandleSec;
       totEff += st.effectiveAgentSec;
       totSched += st.scheduledAgentSec;
       var slO = K.computeServiceLevel(slDef, st.offered, st.answered, st.answeredInT, st.shortAbandons, st.abandonedAfterT);
+      var ivLbl = getIvLabel(st.intervalIdx);
+      var inOccRes = evaluateRawRealizedOccupancy(st.inboundHandleSec, st.effectiveAgentSec, { scope: 'interval-inbound', date: daySpec.date || null, intervalIdx: st.intervalIdx, intervalLabel: ivLbl });
+      var outOccRes = evaluateRawRealizedOccupancy(st.outboundHandleSec, st.effectiveAgentSec, { scope: 'interval-outbound', date: daySpec.date || null, intervalIdx: st.intervalIdx, intervalLabel: ivLbl });
+      var totOccRes = evaluateRawRealizedOccupancy(st.inboundHandleSec + st.outboundHandleSec, st.effectiveAgentSec, { scope: 'interval', date: daySpec.date || null, intervalIdx: st.intervalIdx, intervalLabel: ivLbl });
+      if (totOccRes.integrityError && totOccRes.diagnostic) {
+        var culpritId = null, culpritRatio = -1;
+        var trMap = ivAgentTrack[st.intervalIdx] || {};
+        Object.keys(trMap).forEach(function (aid) {
+          var tr = trMap[aid];
+          var rAg = tr.eff > 0 ? tr.busy / tr.eff : (tr.busy > 0 ? Infinity : 0);
+          if (rAg > 1 + occFpTolerance && rAg > culpritRatio) { culpritRatio = rAg; culpritId = aid; }
+        });
+        if (culpritId) totOccRes.diagnostic.agentId = culpritId;
+        integrityDiagnostics.push(totOccRes.diagnostic);
+      }
       return {
         intervalIdx: st.intervalIdx,
         startSec: st.startSec,
         offered: st.offered,
         answered: st.answered,
         answeredInT: st.answeredInT,
+        blocked: st.blocked,
         abandoned: st.abandoned,
         shortAbandons: st.shortAbandons,
         abandonedAfterT: st.abandonedAfterT,
         inQueueEnd: st.inQueueEnd,
         sl: slO.sl,
         answerPct: slO.answerPct,
+        blockPct: st.offered > 0 ? st.blocked / st.offered : null,
         abandonPct: st.offered > 0 ? st.abandoned / st.offered : null,
         asa: st.answered > 0 ? st.waitSumAns / st.answered : null,
         maxWait: st.maxWait,
-        inboundOccupancy: st.effectiveAgentSec > 0 ? st.inboundHandleSec / st.effectiveAgentSec : null,
-        outboundOccupancy: st.effectiveAgentSec > 0 ? st.outboundHandleSec / st.effectiveAgentSec : null,
-        totalOccupancy: st.effectiveAgentSec > 0 ? (st.inboundHandleSec + st.outboundHandleSec) / st.effectiveAgentSec : null,
+        rawInboundOccupancy: inOccRes.rawOccupancy,
+        rawOutboundOccupancy: outOccRes.rawOccupancy,
+        rawTotalOccupancy: totOccRes.rawOccupancy,
+        rawRealizedOccupancy: totOccRes.rawOccupancy,
+        inboundOccupancy: inOccRes.occupancy,
+        outboundOccupancy: outOccRes.occupancy,
+        totalOccupancy: totOccRes.occupancy,
+        realizedOccupancy: totOccRes.occupancy,
+        integrityError: totOccRes.integrityError,
+        integrityStatus: totOccRes.integrityError ? 'INTEGRITY_ERROR' : 'OK',
+        integrityDiagnostic: totOccRes.diagnostic,
         effectiveAgentSec: st.effectiveAgentSec,
         scheduledAgentSec: st.scheduledAgentSec,
         outboundCalls: st.outboundCalls
       };
     });
 
+    var dayInOccRes = evaluateRawRealizedOccupancy(totInHandle, totEff, { scope: 'day-inbound', date: daySpec.date || null });
+    var dayOutOccRes = evaluateRawRealizedOccupancy(totOutHandle, totEff, { scope: 'day-outbound', date: daySpec.date || null });
+    var dayTotOccRes = evaluateRawRealizedOccupancy(totInHandle + totOutHandle, totEff, { scope: 'day', date: daySpec.date || null });
+    if (dayTotOccRes.integrityError && dayTotOccRes.diagnostic) {
+      if (integrityDiagnostics[0] && integrityDiagnostics[0].agentId) dayTotOccRes.diagnostic.agentId = integrityDiagnostics[0].agentId;
+      integrityDiagnostics.push(dayTotOccRes.diagnostic);
+    }
+
+    var dayAgentSummaries = agents.map(function (ag) {
+      var eff = ag.inboundBusySec + ag.outboundBusySec + ag.idleSec;
+      var agOccRes = evaluateRawRealizedOccupancy(ag.inboundBusySec + ag.outboundBusySec, eff, { scope: 'agent', date: daySpec.date || null, agentId: ag.id });
+      if (agOccRes.integrityError && agOccRes.diagnostic) integrityDiagnostics.push(agOccRes.diagnostic);
+      return {
+        idx: ag.idx,
+        id: ag.id,
+        startSec: ag.startSec,
+        endSec: ag.endSec,
+        spans: ag.spans,
+        breaks: ag.breaks.map(function (b) { return { start: b.start, end: b.end, type: b.type || 'Break' }; }),
+        inCalls: ag.inCallsHandled,
+        obCalls: ag.obCallsHandled,
+        loggedSec: ag.totalLoggedSec,
+        inboundBusySec: ag.inboundBusySec,
+        outboundBusySec: ag.outboundBusySec,
+        breakSec: ag.breakSec,
+        offPhoneSec: ag.offPhoneSec,
+        idleSec: ag.idleSec,
+        effectiveSec: eff,
+        rawOccupancy: agOccRes.rawOccupancy,
+        occupancy: agOccRes.occupancy,
+        integrityError: agOccRes.integrityError,
+        integrityStatus: agOccRes.integrityError ? 'INTEGRITY_ERROR' : 'OK'
+      };
+    });
+
+    var dayHasIntegrityErr = integrityDiagnostics.length > 0 || dayTotOccRes.integrityError || dayInOccRes.integrityError || dayOutOccRes.integrityError;
     var daySLObj = K.computeServiceLevel(slDef, offered, answered, answeredInT, shortAbandons, abandonedAfterT);
     var dayASA = answered > 0 ? waitSumAns / answered : null;
+    var dayMet = !dayHasIntegrityErr && K.meetsTarget({ sl: daySLObj.sl, answerPct: daySLObj.answerPct, asa: dayASA }, simOpts);
     var dayMetrics = {
       slDef: daySLObj.slDef,
       offered: offered,
       answered: answered,
       answeredInT: answeredInT,
+      blocked: blocked,
       abandoned: abandoned,
       shortAbandons: shortAbandons,
       abandonedAfterT: abandonedAfterT,
@@ -2713,19 +2917,28 @@
       outboundOffered: outboundStream ? outboundStream.length : 0,
       sl: daySLObj.sl,
       answerPct: daySLObj.answerPct,
+      blockPct: offered > 0 ? blocked / offered : null,
       abandonPct: offered > 0 ? abandoned / offered : null,
       asa: dayASA,
       maxWait: maxWait,
       maxQueueLen: maxQueueLen,
-      inboundOccupancy: totEff > 0 ? totInHandle / totEff : null,
-      outboundOccupancy: totEff > 0 ? totOutHandle / totEff : null,
-      totalOccupancy: totEff > 0 ? (totInHandle + totOutHandle) / totEff : null,
+      rawInboundOccupancy: dayInOccRes.rawOccupancy,
+      rawOutboundOccupancy: dayOutOccRes.rawOccupancy,
+      rawTotalOccupancy: dayTotOccRes.rawOccupancy,
+      rawRealizedOccupancy: dayTotOccRes.rawOccupancy,
+      inboundOccupancy: dayInOccRes.occupancy,
+      outboundOccupancy: dayOutOccRes.occupancy,
+      totalOccupancy: dayTotOccRes.occupancy,
+      realizedOccupancy: dayTotOccRes.occupancy,
+      integrityError: dayHasIntegrityErr,
+      integrityStatus: dayHasIntegrityErr ? 'INTEGRITY_ERROR' : 'OK',
+      integrityDiagnostics: integrityDiagnostics,
       effectiveAgentSec: totEff,
       scheduledAgentSec: totSched,
       inboundHandleSec: totInHandle,
       outboundHandleSec: totOutHandle,
       intervals: ivOut,
-      targetMet: K.meetsTarget({ sl: daySLObj.sl, answerPct: daySLObj.answerPct, asa: dayASA }, simOpts)
+      targetMet: dayMet
     };
 
     if (recordLog) {
@@ -2741,27 +2954,7 @@
     if (trackCalls) {
       callRecords.sort(function (a, b) { return a.arrivalSec - b.arrivalSec || (a.type < b.type ? -1 : a.type > b.type ? 1 : a.seqId - b.seqId); });
       dayMetrics.callLog = callRecords;
-      dayMetrics.agentLog = agents.map(function (ag) {
-        var eff = ag.inboundBusySec + ag.outboundBusySec + ag.idleSec;
-        return {
-          idx: ag.idx,
-          id: ag.id,
-          startSec: ag.startSec,
-          endSec: ag.endSec,
-          spans: ag.spans,
-          breaks: ag.breaks.map(function (b) { return { start: b.start, end: b.end, type: b.type || 'Break' }; }),
-          inCalls: ag.inCallsHandled,
-          obCalls: ag.obCallsHandled,
-          loggedSec: ag.totalLoggedSec,
-          inboundBusySec: ag.inboundBusySec,
-          outboundBusySec: ag.outboundBusySec,
-          breakSec: ag.breakSec,
-          offPhoneSec: ag.offPhoneSec,
-          idleSec: ag.idleSec,
-          effectiveSec: eff,
-          occupancy: eff > 0 ? (ag.inboundBusySec + ag.outboundBusySec) / eff : null
-        };
-      });
+      dayMetrics.agentLog = dayAgentSummaries;
       if (agentStateEvents) {
         agentStateEvents.sort(function (a, b) {
           return a.fromSec - b.fromSec || a.agentIdx - b.agentIdx || a.seq - b.seq;
@@ -2802,6 +2995,24 @@
     return { n: n, mean: mean, sd: sd, p10: pct(0.1), p50: pct(0.5), p90: pct(0.9), ci95Low: mean - hw, ci95High: mean + hw, halfWidth: hw };
   }
 
+  function evaluateRawRealizedOccupancyPublic(num, den, ctx) {
+    var tol = 1e-9;
+    var c = ctx || {};
+    if (typeof num !== 'number' || typeof den !== 'number' || !isFinite(num) || !isFinite(den)) {
+      return { rawOccupancy: null, occupancy: null, valid: false, integrityError: true, withinToleranceExcess: false, diagnostic: Object.assign({ scope: c.scope || 'interval', numeratorSec: num, denominatorSec: den, rawOccupancy: null, excess: null, reason: 'Non-finite realized occupancy numerator or denominator.' }, c) };
+    }
+    if (Math.abs(num) <= tol && Math.abs(den) <= tol) return { rawOccupancy: null, occupancy: null, valid: true, integrityError: false, withinToleranceExcess: false, diagnostic: null };
+    if (den <= 0 && num > tol) return { rawOccupancy: Infinity, occupancy: Infinity, valid: false, integrityError: true, withinToleranceExcess: false, diagnostic: Object.assign({ scope: c.scope || 'interval', numeratorSec: num, denominatorSec: den, rawOccupancy: Infinity, excess: Infinity, reason: 'Positive busy time with zero denominator.' }, c) };
+    if (den <= 0) return { rawOccupancy: null, occupancy: null, valid: true, integrityError: false, withinToleranceExcess: false, diagnostic: null };
+    var raw = num / den;
+    if (raw < -tol || !isFinite(raw)) return { rawOccupancy: raw, occupancy: null, valid: false, integrityError: true, withinToleranceExcess: false, diagnostic: Object.assign({ scope: c.scope || 'interval', numeratorSec: num, denominatorSec: den, rawOccupancy: raw, excess: raw, reason: 'Negative or non-finite realized occupancy.' }, c) };
+    if (raw < 0) raw = 0;
+    if (raw <= 1) return { rawOccupancy: raw, occupancy: raw, valid: true, integrityError: false, withinToleranceExcess: false, diagnostic: null };
+    var excess = raw - 1;
+    if (excess <= tol) return { rawOccupancy: raw, occupancy: 1, valid: true, integrityError: false, withinToleranceExcess: true, diagnostic: null };
+    return { rawOccupancy: raw, occupancy: raw, valid: false, integrityError: true, withinToleranceExcess: false, diagnostic: Object.assign({ scope: c.scope || 'interval', date: c.date || null, intervalIdx: c.intervalIdx != null ? c.intervalIdx : null, intervalLabel: c.intervalLabel || null, agentId: c.agentId || null, numeratorSec: num, denominatorSec: den, rawOccupancy: raw, excess: excess, reason: 'Realized occupancy ' + (raw * 100).toFixed(4) + '% exceeds 100% beyond tolerance (' + tol + ').' }, c) };
+  }
+
   /* Run multi-replication simulation across all days */
   function runSimulation(days, simOpts, onProgress) {
     var K = root.WFM_KERNEL;
@@ -2816,11 +3027,13 @@
     var wantCallLogs = simOpts.maxLogEvents == null || simOpts.maxLogEvents > 100;
     var totalWork = reps * days.length;
     var done = 0;
+    var simIntegrityDiagnostics = [];
 
     for (var r = 0; r < reps; r++) {
-      var rOff = 0, rAns = 0, rAnsT = 0, rAbn = 0, rShort = 0, rAbnAfter = 0, rWaitSum = 0, rMaxW = 0;
+      var rOff = 0, rAns = 0, rAnsT = 0, rBlk = 0, rAbn = 0, rShort = 0, rAbnAfter = 0, rWaitSum = 0, rMaxW = 0;
       var rInH = 0, rOutH = 0, rEff = 0, rObCalls = 0;
       var allDaysMet = true;
+      var repIntegrityErr = false;
 
       for (var d = 0; d < days.length; d++) {
         var day = days[d];
@@ -2830,6 +3043,14 @@
         var rec = (r === 0 && (d === 0 || day.date === simOpts.replayDate));
         var recCalls = (r === 0 && wantCallLogs);
         var dm = simulateDay(Object.assign({}, day, { dayIdx: d }), simOpts, arrStream, obStream, rec, recCalls);
+        if (dm.integrityError) {
+          repIntegrityErr = true;
+          if (simIntegrityDiagnostics.length < 20 && dm.integrityDiagnostics) {
+            for (var idi = 0; idi < dm.integrityDiagnostics.length && simIntegrityDiagnostics.length < 20; idi++) {
+              simIntegrityDiagnostics.push(dm.integrityDiagnostics[idi]);
+            }
+          }
+        }
         if (recCalls && dm.callLog) {
           dayCallLogs[day.date] = {
             date: day.date,
@@ -2837,11 +3058,13 @@
             agents: dm.agentLog || [],
             agentTimeline: dm.agentTimeline || [],
             metrics: {
-              offered: dm.offered, answered: dm.answered, abandoned: dm.abandoned,
+              offered: dm.offered, answered: dm.answered, blocked: dm.blocked || 0, abandoned: dm.abandoned,
               shortAbandons: dm.shortAbandons, inQueueEnd: dm.inQueueEnd,
               outboundOffered: dm.outboundOffered, outboundCalls: dm.outboundCalls,
               outboundUnfinished: dm.outboundUnfinished,
-              sl: dm.sl, asa: dm.asa, maxWait: dm.maxWait
+              sl: dm.sl, asa: dm.asa, maxWait: dm.maxWait, blockPct: dm.blockPct,
+              realizedOccupancy: dm.realizedOccupancy, rawRealizedOccupancy: dm.rawRealizedOccupancy,
+              integrityError: dm.integrityError, integrityDiagnostics: dm.integrityDiagnostics
             }
           };
         }
@@ -2850,7 +3073,7 @@
         }
         dayRepLists[d].push(dm);
         rOff += dm.offered; rAns += dm.answered; rAnsT += dm.answeredInT;
-        rAbn += dm.abandoned; rShort += dm.shortAbandons; rAbnAfter += dm.abandonedAfterT;
+        rBlk += (dm.blocked || 0); rAbn += dm.abandoned; rShort += dm.shortAbandons; rAbnAfter += dm.abandonedAfterT;
         rObCalls += dm.outboundCalls;
         if (dm.asa != null) rWaitSum += dm.asa * dm.answered;
         if (dm.maxWait > rMaxW) rMaxW = dm.maxWait;
@@ -2860,17 +3083,33 @@
       }
       var rSL = K.computeServiceLevel(simOpts.slDef, rOff, rAns, rAnsT, rShort, rAbnAfter);
       var rASA = rAns > 0 ? rWaitSum / rAns : null;
-      var rMet = K.meetsTarget({ sl: rSL.sl, answerPct: rSL.answerPct, asa: rASA }, simOpts);
+      var rInOcc = evaluateRawRealizedOccupancyPublic(rInH, rEff, { scope: 'replication-inbound', rep: r + 1 });
+      var rOutOcc = evaluateRawRealizedOccupancyPublic(rOutH, rEff, { scope: 'replication-outbound', rep: r + 1 });
+      var rTotOcc = evaluateRawRealizedOccupancyPublic(rInH + rOutH, rEff, { scope: 'replication', rep: r + 1 });
+      if (rTotOcc.integrityError) {
+        repIntegrityErr = true;
+        if (simIntegrityDiagnostics.length < 20 && rTotOcc.diagnostic) simIntegrityDiagnostics.push(rTotOcc.diagnostic);
+      }
+      var rMet = !repIntegrityErr && K.meetsTarget({ sl: rSL.sl, answerPct: rSL.answerPct, asa: rASA }, simOpts);
       repResults.push({
         rep: r,
-        offered: rOff, answered: rAns, abandoned: rAbn, outboundCalls: rObCalls,
-        sl: rSL.sl, answerPct: rSL.answerPct, abandonPct: rOff > 0 ? rAbn / rOff : null,
+        offered: rOff, answered: rAns, blocked: rBlk, abandoned: rAbn, outboundCalls: rObCalls,
+        sl: rSL.sl, answerPct: rSL.answerPct,
+        blockPct: rOff > 0 ? rBlk / rOff : null,
+        abandonPct: rOff > 0 ? rAbn / rOff : null,
         asa: rASA, maxWait: rMaxW,
-        inboundOccupancy: rEff > 0 ? rInH / rEff : null,
-        outboundOccupancy: rEff > 0 ? rOutH / rEff : null,
-        totalOccupancy: rEff > 0 ? (rInH + rOutH) / rEff : null,
+        rawInboundOccupancy: rInOcc.rawOccupancy,
+        rawOutboundOccupancy: rOutOcc.rawOccupancy,
+        rawTotalOccupancy: rTotOcc.rawOccupancy,
+        rawRealizedOccupancy: rTotOcc.rawOccupancy,
+        inboundOccupancy: rInOcc.occupancy,
+        outboundOccupancy: rOutOcc.occupancy,
+        totalOccupancy: rTotOcc.occupancy,
+        realizedOccupancy: rTotOcc.occupancy,
+        integrityError: repIntegrityErr,
+        integrityStatus: repIntegrityErr ? 'INTEGRITY_ERROR' : 'OK',
         targetMet: rMet,
-        allDaysMet: allDaysMet
+        allDaysMet: allDaysMet && !repIntegrityErr
       });
       if (onProgress) onProgress(done / totalWork, r + 1, reps);
     }
@@ -2879,39 +3118,52 @@
     var daySummaries = days.map(function (day, d) {
       var list = dayRepLists[d];
       var hitCount = 0;
-      for (var i = 0; i < list.length; i++) if (list[i].targetMet) hitCount++;
+      var dayHasErr = false;
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].targetMet) hitCount++;
+        if (list[i].integrityError) dayHasErr = true;
+      }
       var ivAvg = day.intervals.map(function (iv, idx) {
-        var sOff = 0, sAns = 0, sAnsT = 0, sAbn = 0, sSh = 0, sAf = 0, sAsa = 0, nAsa = 0;
-        var sInH = 0, sOutH = 0, sEff = 0, sMaxW = 0;
+        var sOff = 0, sAns = 0, sAnsT = 0, sBlk = 0, sAbn = 0, sSh = 0, sAf = 0, sAsa = 0, nAsa = 0;
+        var sInH = 0, sOutH = 0, sEff = 0, sMaxW = 0, ivHasErr = false;
         for (var rr = 0; rr < list.length; rr++) {
           var ivm = list[rr].intervals[idx];
           if (!ivm) continue;
+          if (ivm.integrityError) ivHasErr = true;
           sOff += ivm.offered; sAns += ivm.answered; sAnsT += ivm.answeredInT;
-          sAbn += ivm.abandoned; sSh += ivm.shortAbandons; sAf += ivm.abandonedAfterT;
+          sBlk += (ivm.blocked || 0); sAbn += ivm.abandoned; sSh += ivm.shortAbandons; sAf += ivm.abandonedAfterT;
           if (ivm.asa != null) { sAsa += ivm.asa * ivm.answered; nAsa += ivm.answered; }
-          sInH += ivm.inboundOccupancy != null ? ivm.inboundOccupancy * ivm.effectiveAgentSec : 0;
-          sOutH += ivm.outboundOccupancy != null ? ivm.outboundOccupancy * ivm.effectiveAgentSec : 0;
+          sInH += ivm.rawInboundOccupancy != null && isFinite(ivm.rawInboundOccupancy) ? ivm.rawInboundOccupancy * ivm.effectiveAgentSec : 0;
+          sOutH += ivm.rawOutboundOccupancy != null && isFinite(ivm.rawOutboundOccupancy) ? ivm.rawOutboundOccupancy * ivm.effectiveAgentSec : 0;
           sEff += ivm.effectiveAgentSec;
           if (ivm.maxWait > sMaxW) sMaxW = ivm.maxWait;
         }
         var avgSL = K.computeServiceLevel(simOpts.slDef, sOff, sAns, sAnsT, sSh, sAf);
+        var avgInOcc = evaluateRawRealizedOccupancyPublic(sInH, sEff, { scope: 'interval-avg-in', date: day.date, intervalIdx: idx });
+        var avgTotOcc = evaluateRawRealizedOccupancyPublic(sInH + sOutH, sEff, { scope: 'interval-avg', date: day.date, intervalIdx: idx });
         return {
           intervalIdx: idx,
           offered: sOff / list.length,
           answered: sAns / list.length,
+          blocked: sBlk / list.length,
           abandoned: sAbn / list.length,
           sl: avgSL.sl,
           answerPct: avgSL.answerPct,
+          blockPct: sOff > 0 ? sBlk / sOff : null,
           abandonPct: sOff > 0 ? sAbn / sOff : null,
           asa: nAsa > 0 ? sAsa / nAsa : null,
-          inboundOccupancy: sEff > 0 ? sInH / sEff : null,
-          totalOccupancy: sEff > 0 ? (sInH + sOutH) / sEff : null,
+          rawInboundOccupancy: avgInOcc.rawOccupancy,
+          rawTotalOccupancy: avgTotOcc.rawOccupancy,
+          inboundOccupancy: avgInOcc.occupancy,
+          totalOccupancy: avgTotOcc.occupancy,
+          integrityError: ivHasErr || avgTotOcc.integrityError,
           maxWait: sMaxW
         };
       });
       var slSum = summarize(list.map(function (x) { return x.sl; }));
       var ansSum = summarize(list.map(function (x) { return x.answerPct; }));
       var asaSum = summarize(list.map(function (x) { return x.asa; }));
+      var blkSum = summarize(list.map(function (x) { return x.blockPct; }));
       var abnSum = summarize(list.map(function (x) { return x.abandonPct; }));
       var occSum = summarize(list.map(function (x) { return x.totalOccupancy; }));
       var inOccSum = summarize(list.map(function (x) { return x.inboundOccupancy; }));
@@ -2919,19 +3171,26 @@
         date: day.date,
         offered: summarize(list.map(function (x) { return x.offered; })).mean,
         answered: summarize(list.map(function (x) { return x.answered; })).mean,
+        blocked: summarize(list.map(function (x) { return x.blocked || 0; })).mean,
         abandoned: summarize(list.map(function (x) { return x.abandoned; })).mean,
         outboundCalls: summarize(list.map(function (x) { return x.outboundCalls; })).mean,
         outboundUnfinished: summarize(list.map(function (x) { return x.outboundUnfinished || 0; })).mean,
-        sl: slSum, answerPct: ansSum, asa: asaSum, abandonPct: abnSum,
+        sl: slSum, answerPct: ansSum, asa: asaSum, blockPct: blkSum, abandonPct: abnSum,
         totalOccupancy: occSum, inboundOccupancy: inOccSum,
+        integrityError: dayHasErr,
+        integrityStatus: dayHasErr ? 'INTEGRITY_ERROR' : 'OK',
         maxWait: summarize(list.map(function (x) { return x.maxWait; })).mean,
-        hitRate: list.length > 0 ? hitCount / list.length : null,
+        hitRate: (!dayHasErr && list.length > 0) ? hitCount / list.length : 0,
         intervals: ivAvg
       };
     });
 
     var overallHits = 0;
-    for (var rh = 0; rh < repResults.length; rh++) if (repResults[rh].targetMet) overallHits++;
+    var simIntegrityError = simIntegrityDiagnostics.length > 0;
+    for (var rh = 0; rh < repResults.length; rh++) {
+      if (repResults[rh].integrityError) simIntegrityError = true;
+      if (repResults[rh].targetMet) overallHits++;
+    }
     var slStats = summarize(repResults.map(function (x) { return x.sl; }));
     var lowConfidence = (reps < 15) || (slStats.halfWidth != null && slStats.halfWidth > 0.03);
 
@@ -2940,19 +3199,25 @@
       replications: reps,
       slDef: simOpts.slDef || 'A',
       distribution: simOpts.distribution || 'exponential',
+      integrityError: simIntegrityError,
+      integrityStatus: simIntegrityError ? 'INTEGRITY_ERROR' : 'OK',
+      integrityDiagnostics: simIntegrityDiagnostics,
       overall: {
         offered: summarize(repResults.map(function (x) { return x.offered; })),
         answered: summarize(repResults.map(function (x) { return x.answered; })),
+        blocked: summarize(repResults.map(function (x) { return x.blocked; })),
         abandoned: summarize(repResults.map(function (x) { return x.abandoned; })),
         outboundCalls: summarize(repResults.map(function (x) { return x.outboundCalls; })),
         sl: slStats,
         answerPct: summarize(repResults.map(function (x) { return x.answerPct; })),
+        blockPct: summarize(repResults.map(function (x) { return x.blockPct; })),
         abandonPct: summarize(repResults.map(function (x) { return x.abandonPct; })),
         asa: summarize(repResults.map(function (x) { return x.asa; })),
         inboundOccupancy: summarize(repResults.map(function (x) { return x.inboundOccupancy; })),
         totalOccupancy: summarize(repResults.map(function (x) { return x.totalOccupancy; })),
+        rawTotalOccupancy: summarize(repResults.map(function (x) { return x.rawTotalOccupancy; })),
         maxWait: summarize(repResults.map(function (x) { return x.maxWait; })),
-        hitRate: overallHits / reps
+        hitRate: simIntegrityError ? 0 : (overallHits / reps)
       },
       lowConfidence: lowConfidence,
       confidenceNote: lowConfidence
@@ -2967,6 +3232,8 @@
   }
 
   root.WFM_DES = {
+    OCC_FP_TOLERANCE: 1e-9,
+    evaluateRawRealizedOccupancy: evaluateRawRealizedOccupancyPublic,
     mulberry32: mulberry32,
     hashSeed: hashSeed,
     MinHeap: MinHeap,
@@ -3454,27 +3721,43 @@
     var reqWeeklyHC = nDays > 0 ? Math.max(maxS, Math.ceil(sumS / Math.max(1, maxWorkDays))) : 0;
 
     // Step 4: Determine supplied HC(d) and pool. Never create agents beyond supplied HC.
-    var rawSupplied = dayModels.map(function (dm) {
+    var hcMode = settings.hcMode === 'INTERVAL' ? 'INTERVAL' : 'DAILY_POOL';
+    var hcAmbiguousDays = [];
+    var dayBlocked = new Array(dayModels.length);
+    for (var ha = 0; ha < dayModels.length; ha++) {
+      var isAmbDay = Boolean(hcMode === 'DAILY_POOL' && dayModels[ha].hcAmbiguous && dayModels[ha].hcOverride == null);
+      dayBlocked[ha] = isAmbDay;
+      if (isAmbDay) {
+        hcAmbiguousDays.push({
+          dayIdx: ha,
+          date: dayModels[ha].date,
+          distinctHCValues: dayModels[ha].distinctHCValues || [],
+          warning: dayModels[ha].hcWarning || ''
+        });
+        if (dayModels[ha].hcWarning) warnings.push(dayModels[ha].hcWarning);
+      }
+    }
+    var rawSupplied = dayModels.map(function (dm, idx) {
+      if (dayBlocked[idx]) return 0; // Ambiguous DAILY_POOL day is strictly blocked (0 agents, never first-interval or avg)
       if (dm.hcOverride != null && isFinite(dm.hcOverride)) return Math.max(0, Math.floor(Number(dm.hcOverride)));
       if (dm.inputHC != null && isFinite(dm.inputHC)) return Math.max(0, Math.floor(Number(dm.inputHC)));
       if (settings.weeklyRosterHCOverride != null && settings.weeklyRosterHCOverride > 0) return Math.floor(Number(settings.weeklyRosterHCOverride));
       return null;
     });
-    var hasAnySupplied = rawSupplied.some(function (v) { return v != null; });
-    var hcAssumed = !hasAnySupplied;
-    var baseSuppliedPool = reqWeeklyHC;
-    if (hasAnySupplied) {
-      // Base pool for days without explicit override = largest non-override supplied HC (fallback to any supplied)
+    var hasAnyUnblockedSupplied = rawSupplied.some(function (v, idx) { return !dayBlocked[idx] && v != null; });
+    var hasAnyBlocked = hcAmbiguousDays.length > 0;
+    var hcAssumed = !hasAnyUnblockedSupplied && !hasAnyBlocked;
+    var baseSuppliedPool = hasAnyBlocked && !hasAnyUnblockedSupplied ? 0 : reqWeeklyHC;
+    if (hasAnyUnblockedSupplied) {
       var nonOv = [];
       for (var ni = 0; ni < nDays; ni++) {
-        if (dayModels[ni].hcOverride == null && rawSupplied[ni] != null) nonOv.push(rawSupplied[ni]);
+        if (!dayBlocked[ni] && dayModels[ni].hcOverride == null && rawSupplied[ni] != null) nonOv.push(rawSupplied[ni]);
       }
-      var refVals = nonOv.length > 0 ? nonOv : rawSupplied.filter(function (v) { return v != null; });
-      baseSuppliedPool = Math.max.apply(null, refVals);
+      var refVals = nonOv.length > 0 ? nonOv : rawSupplied.filter(function (v, idx) { return !dayBlocked[idx] && v != null; });
+      baseSuppliedPool = refVals.length > 0 ? Math.max.apply(null, refVals) : 0;
     }
-    var dayPoolHC = rawSupplied.map(function (v) { return v != null ? v : baseSuppliedPool; });
+    var dayPoolHC = rawSupplied.map(function (v, idx) { return dayBlocked[idx] ? 0 : (v != null ? v : baseSuppliedPool); });
     var poolHC = nDays > 0 ? Math.max.apply(null, dayPoolHC) : 0;
-    // Detect distinct daily pool sizes (e.g. planner sets Day 0 = 80 while Days 1-6 = 40)
     var baselineDayPool = baseSuppliedPool;
     var rosterHC = poolHC;
 
@@ -3692,36 +3975,40 @@
       var nIv = meta.nIv;
       var effShiftDur = meta.effShiftDur;
       var reqCurve = meta.reqCurve;
-      var capWorking = dayWorking[dIdx] || [];
+      var isDayBlocked = Boolean(dayBlocked[dIdx]);
+      var capWorking = isDayBlocked ? [] : (dayWorking[dIdx] || []);
 
-      var prefStartCounts = {};
-      var hasPref = false;
-      for (var pc = 0; pc < capWorking.length; pc++) {
-        var ps = capWorking[pc].preferredStartSec;
-        if (ps != null) { prefStartCounts[ps] = (prefStartCounts[ps] || 0) + 1; hasPref = true; }
-      }
-      var optStarts = optimizeShiftStarts(capWorking.length, reqCurve, meta.starts, effShiftDur, openSec, ivSec, nIv, rules, pert, pRng, hasPref ? prefStartCounts : null);
-      var dayAgents = assignStartTimesToAgents(capWorking, optStarts, effShiftDur);
-      for (var da = 0; da < dayAgents.length; da++) {
-        var rec = dayAgents[da];
-        var poolAg = agentPool[parseInt(rec.id.slice(1), 10) - 1];
-        if (poolAg) poolAg.shiftsByDay[dm.date] = rec;
-      }
+      var dayAgents = [];
+      if (!isDayBlocked) {
+        var prefStartCounts = {};
+        var hasPref = false;
+        for (var pc = 0; pc < capWorking.length; pc++) {
+          var ps = capWorking[pc].preferredStartSec;
+          if (ps != null) { prefStartCounts[ps] = (prefStartCounts[ps] || 0) + 1; hasPref = true; }
+        }
+        var optStarts = optimizeShiftStarts(capWorking.length, reqCurve, meta.starts, effShiftDur, openSec, ivSec, nIv, rules, pert, pRng, hasPref ? prefStartCounts : null);
+        dayAgents = assignStartTimesToAgents(capWorking, optStarts, effShiftDur);
+        for (var da = 0; da < dayAgents.length; da++) {
+          var rec = dayAgents[da];
+          var poolAg = agentPool[parseInt(rec.id.slice(1), 10) - 1];
+          if (poolAg) poolAg.shiftsByDay[dm.date] = rec;
+        }
 
-      // Allocate breaks strictly inside shifts minimizing coverage deficit
-      var covArr = new Array(nIv);
-      for (var cv = 0; cv < nIv; cv++) covArr[cv] = 0;
-      for (var agi = 0; agi < dayAgents.length; agi++) {
-        var sI = Math.max(0, Math.floor((dayAgents[agi].startSec - openSec) / ivSec));
-        var eI = Math.min(nIv - 1, Math.floor((dayAgents[agi].endSec - 1e-6 - openSec) / ivSec));
-        for (var kk = sI; kk <= eI; kk++) covArr[kk] += 1;
-      }
-      var breakOrder = dayAgents.slice();
-      if (pert.breakShuffle) breakOrder.sort(function () { return pRng() - 0.5; });
-      for (var bi = 0; bi < breakOrder.length; bi++) {
-        var bRes = allocateBreaksForAgent(breakOrder[bi], reqCurve, covArr, openSec, ivSec, rules, 1800);
-        breakOrder[bi].breaks = bRes.breaks;
-        for (var bw = 0; bw < bRes.warnings.length; bw++) dayWarnings.push(dm.date + ' ' + bRes.warnings[bw]);
+        // Allocate breaks strictly inside shifts minimizing coverage deficit
+        var covArr = new Array(nIv);
+        for (var cv = 0; cv < nIv; cv++) covArr[cv] = 0;
+        for (var agi = 0; agi < dayAgents.length; agi++) {
+          var sI = Math.max(0, Math.floor((dayAgents[agi].startSec - openSec) / ivSec));
+          var eI = Math.min(nIv - 1, Math.floor((dayAgents[agi].endSec - 1e-6 - openSec) / ivSec));
+          for (var kk = sI; kk <= eI; kk++) covArr[kk] += 1;
+        }
+        var breakOrder = dayAgents.slice();
+        if (pert.breakShuffle) breakOrder.sort(function () { return pRng() - 0.5; });
+        for (var bi = 0; bi < breakOrder.length; bi++) {
+          var bRes = allocateBreaksForAgent(breakOrder[bi], reqCurve, covArr, openSec, ivSec, rules, 1800);
+          breakOrder[bi].breaks = bRes.breaks;
+          for (var bw = 0; bw < bRes.warnings.length; bw++) dayWarnings.push(dm.date + ' ' + bRes.warnings[bw]);
+        }
       }
 
       var cov = coverageFromAgents(dayAgents, nIv, openSec, ivSec);
@@ -3731,11 +4018,12 @@
       }
       daysOut[dIdx] = {
         date: dm.date,
-        poolHC: rosterHC,
-        dayPoolHC: dayPoolHC[dIdx],
-        hcAssumed: hcAssumed,
-        offCount: Math.max(0, dayPoolHC[dIdx] - dayAgents.length),
-        gapDaily: dayAgents.length - dailyReqS[dIdx],
+        hcBlocked: isDayBlocked,
+        poolHC: isDayBlocked ? 0 : rosterHC,
+        dayPoolHC: isDayBlocked ? 0 : dayPoolHC[dIdx],
+        hcAssumed: !isDayBlocked && hcAssumed,
+        offCount: isDayBlocked ? 0 : Math.max(0, dayPoolHC[dIdx] - dayAgents.length),
+        gapDaily: isDayBlocked ? null : (dayAgents.length - dailyReqS[dIdx]),
         agents: dayAgents,
         scheduledHC: cov.scheduledHC,
         breakAgents: cov.breakAgents,
@@ -3765,11 +4053,14 @@
       var arr = daysOut[sd].agents.map(function (a) {
         return a.startSec + '-' + a.endSec + '[' + a.breaks.map(function (b) { return b.start + ':' + (b.end - b.start); }).join(',') + ']';
       }).sort();
-      sigParts.push(daysOut[sd].date + '=' + arr.join('|'));
+      sigParts.push(daysOut[sd].date + '=' + (daysOut[sd].hcBlocked ? 'BLOCKED' : arr.join('|')));
     }
 
     return {
       signature: sigParts.join(';'),
+      hcMode: hcMode,
+      hcBlocked: hcAmbiguousDays.length > 0,
+      hcAmbiguousDays: hcAmbiguousDays,
       reqWeeklyHC: reqWeeklyHC,
       rosterHC: rosterHC,
       hcAssumed: hcAssumed,
@@ -3781,7 +4072,7 @@
       days: daysOut,
       warnings: warnings,
       shortfallTotal: daysOut.reduce(function (s, d) { return s + d.shortfallIntervals; }, 0),
-      valid: !workRuleViolated && warnings.every(function (w) { return w.indexOf('cannot fit') < 0 && w.indexOf('exceeds shift') < 0; })
+      valid: hcAmbiguousDays.length === 0 && !workRuleViolated && warnings.every(function (w) { return w.indexOf('cannot fit') < 0 && w.indexOf('exceeds shift') < 0; })
     };
   }
 
@@ -3789,6 +4080,7 @@
   function evaluatePlan(dayInputs, settings, roster) {
     var K = root.WFM_KERNEL;
     var ivSec = settings.intervalSec > 0 ? settings.intervalSec : 1800;
+    var hcMode = settings.hcMode === 'INTERVAL' ? 'INTERVAL' : 'DAILY_POOL';
     var dayResults = [];
 
     for (var d = 0; d < dayInputs.length; d++) {
@@ -3802,6 +4094,22 @@
       var tASA = ov.targetASA != null ? ov.targetASA : settings.targetASA;
       var tAns = ov.targetAnswer != null ? ov.targetAnswer : settings.targetAnswer;
       var daySettings = Object.assign({}, settings, { targetSL: tSL, targetSLSec: tSLSec, targetASA: tASA, targetAnswer: tAns });
+      var curModel = daySettings.model || 'ERLANG_AMAX';
+
+      // Collect distinct interval HC values to detect ambiguity under DAILY_POOL mode
+      var hcSeen = {}, distinctHCValues = [];
+      for (var hci = 0; hci < inp.intervals.length; hci++) {
+        var hv = inp.intervals[hci].hc;
+        if (hv != null && hv !== '' && isFinite(Number(hv))) {
+          var hn = Number(hv);
+          if (!hcSeen[hn]) { hcSeen[hn] = true; distinctHCValues.push(hn); }
+        }
+      }
+      distinctHCValues.sort(function (a, b) { return a - b; });
+      var dayHcAmbiguous = (hcMode === 'DAILY_POOL' && distinctHCValues.length > 1 && ov.hc == null && ov.scheduledHC == null);
+      var dayHcWarning = dayHcAmbiguous
+        ? (inp.date + ': multiple distinct HC values (' + distinctHCValues.join(', ') + ') found under DAILY_POOL mode; switch to INTERVAL mode or set a Daily HC override.')
+        : '';
 
       var totOffered = 0, totAnswered = 0, totAnsweredInT = 0, totAbandoned = 0, totShortAbn = 0, totAbnAfterT = 0;
       var totWaitNum = 0, totInHandle = 0, totOutHandle = 0, totEffTime = 0, totAvailTime = 0, totSchedTime = 0;
@@ -3814,8 +4122,8 @@
         var aht = Math.max(0, Number(iv.aht) || 0);
         var obVol = Math.max(0, Number(iv.outboundVolume) || 0);
         var obAht = Math.max(0, Number(iv.outboundAHT) || 0);
-        var maxPat = iv.maxPatience != null ? Number(iv.maxPatience) : settings.defaultMaxPatience;
-        var avgPat = iv.avgPatience != null ? Number(iv.avgPatience) : Math.max(1, maxPat * 0.5);
+        var maxPat = iv.maxPatience != null ? Number(iv.maxPatience) : (curModel === 'ERLANG_AMAX' ? settings.defaultMaxPatience : null);
+        var avgPat = iv.avgPatience != null ? Number(iv.avgPatience) : (curModel === 'ERLANG_A' ? (maxPat != null ? Math.max(1, maxPat * 0.5) : null) : null);
         var shr = iv.shrinkage != null ? Number(iv.shrinkage) : shrDay;
         var abs = ov.absenteeism != null ? Number(ov.absenteeism) : (iv.absenteeism != null ? Number(iv.absenteeism) : (settings.absenteeism || 0));
         var adh = iv.adherence != null ? Number(iv.adherence) : adhDay;
@@ -3830,11 +4138,17 @@
         }));
         var reqEffIn = reqRes.status === 'OK' ? reqRes.reqAgents : null;
 
-        // Scheduled HC: explicit roster coverage, or daily planner override, or input HC, or 0
+        // Scheduled HC: strictly block ambiguous DAILY_POOL days; otherwise override, INTERVAL iv.hc, roster, or input HC
         var schedHC = 0;
         var brkAgents = 0;
-        if (ov.scheduledHC != null) {
+        if (dayHcAmbiguous) {
+          schedHC = 0;
+          brkAgents = 0;
+        } else if (ov.scheduledHC != null) {
           schedHC = Number(ov.scheduledHC);
+          brkAgents = rDay ? Math.min(schedHC, rDay.breakAgents[i] || 0) : 0;
+        } else if (hcMode === 'INTERVAL' && ov.hc == null && iv.hc != null && isFinite(Number(iv.hc))) {
+          schedHC = Math.max(0, Number(iv.hc));
           brkAgents = rDay ? Math.min(schedHC, rDay.breakAgents[i] || 0) : 0;
         } else if (rDay) {
           schedHC = rDay.scheduledHC[i] || 0;
@@ -3888,7 +4202,9 @@
             pAbnAfterT: lerpF(mLo.pAbnAfterT, mHi.pAbnAfterT),
             answerPct: lerpF(mLo.answerPct, mHi.answerPct),
             abandonPct: lerpF(mLo.abandonPct, mHi.abandonPct),
-            occupancy: lerpF(mLo.occupancy, mHi.occupancy)
+            occupancy: lerpF(mLo.occupancy, mHi.occupancy),
+            offeredOccupancy: lerpF(mLo.offeredOccupancy, mHi.offeredOccupancy),
+            realizedOccupancy: lerpF(mLo.realizedOccupancy, mHi.realizedOccupancy)
           });
         }
         // Re-scale counts from probabilities
@@ -3930,6 +4246,10 @@
           absenteeism: abs,
           adherence: adh,
           erlangs: calls * aht / ivSec,
+          hcMode: hcMode,
+          rosterPoolHC: rDay && rDay.poolHC != null ? rDay.poolHC : (roster ? roster.rosterHC : null),
+          scheduledIntervalHC: schedHC,
+          actualEffectiveHC: cap.effectiveAgents,
           reqEffInbound: reqEffIn,
           reqFractional: reqRes.reqFractional,
           reqScheduled: reqSchedObj.reqScheduled,
@@ -3952,39 +4272,45 @@
 
       var daySLObj = K.computeServiceLevel(daySettings.slDef, totOffered, totAnswered, totAnsweredInT, totShortAbn, totAbnAfterT);
       var dayASA = totAnswered > 0 ? totWaitNum / totAnswered : null;
-      var dayMet = totOffered > 0 ? K.meetsTarget({ sl: daySLObj.sl, answerPct: daySLObj.answerPct, asa: dayASA }, daySettings) : true;
+      var dayMet = !dayHcAmbiguous && (totOffered > 0 ? K.meetsTarget({ sl: daySLObj.sl, answerPct: daySLObj.answerPct, asa: dayASA }, daySettings) : true);
       var ivMetCount = 0, ivActiveCount = 0, callsMetCount = 0;
       for (var ii = 0; ii < intervalsOut.length; ii++) {
         var r = intervalsOut[ii];
         if (r.calls > 0 || (r.reqEffInbound && r.reqEffInbound > 0)) {
           ivActiveCount++;
-          if (r.targetMet) ivMetCount++;
+          if (!dayHcAmbiguous && r.targetMet) ivMetCount++;
         }
-        if (r.calls > 0 && r.targetMet) callsMetCount += r.calls;
+        if (!dayHcAmbiguous && r.calls > 0 && r.targetMet) callsMetCount += r.calls;
       }
 
       var absSum = 0;
       for (var ai = 0; ai < intervalsOut.length; ai++) absSum += (intervalsOut[ai].absenteeism || 0);
       var absDay = intervalsOut.length > 0 ? absSum / intervalsOut.length : (ov.absenteeism != null ? ov.absenteeism : (settings.absenteeism || 0));
 
-      var poolHC = rDay && rDay.poolHC != null ? rDay.poolHC : (roster ? roster.rosterHC : Math.ceil(schedPeak));
-      var dayHC = rDay && rDay.dayPoolHC != null ? rDay.dayPoolHC : (ov.hc != null ? Math.max(0, Math.floor(Number(ov.hc))) : poolHC);
-      var dailySchedHC = rDay ? rDay.agents.length : Math.max(0, dayHC - Math.max(0, Math.floor(Number(ov.offCount) || 0)));
-      var offDayCount = rDay ? Math.max(0, dayHC - dailySchedHC) : (ov.offCount != null ? Math.max(0, Math.floor(Number(ov.offCount))) : 0);
+      var poolHC = dayHcAmbiguous ? 0 : (rDay && rDay.poolHC != null ? rDay.poolHC : (roster ? roster.rosterHC : Math.ceil(schedPeak)));
+      var dayHC = dayHcAmbiguous ? 0 : (rDay && rDay.dayPoolHC != null ? rDay.dayPoolHC : (ov.hc != null ? Math.max(0, Math.floor(Number(ov.hc))) : poolHC));
+      var dailySchedHC = dayHcAmbiguous ? 0 : (rDay ? rDay.agents.length : Math.max(0, dayHC - Math.max(0, Math.floor(Number(ov.offCount) || 0))));
+      var offDayCount = dayHcAmbiguous ? 0 : (rDay ? Math.max(0, dayHC - dailySchedHC) : (ov.offCount != null ? Math.max(0, Math.floor(Number(ov.offCount))) : 0));
       var reqDailyHCVal = rDay && rDay.reqDailyHC != null ? rDay.reqDailyHC : Math.ceil(reqPeak);
-      var gapDaily = dailySchedHC - reqDailyHCVal;
-      var absHC = dailySchedHC * absDay;
-      var shrinkHC = Math.max(0, dailySchedHC - absHC) * shrDay;
-      var availHC = Math.max(0, dailySchedHC - absHC - shrinkHC);
-      var hcBalanceDiff = dayHC - (offDayCount + absHC + shrinkHC + availHC);
+      var gapDaily = dayHcAmbiguous ? null : (dailySchedHC - reqDailyHCVal);
+      var absHC = dayHcAmbiguous ? 0 : (dailySchedHC * absDay);
+      var shrinkHC = dayHcAmbiguous ? 0 : (Math.max(0, dailySchedHC - absHC) * shrDay);
+      var availHC = dayHcAmbiguous ? 0 : (Math.max(0, dailySchedHC - absHC - shrinkHC));
+      var hcBalanceDiff = dayHcAmbiguous ? 0 : (dayHC - (offDayCount + absHC + shrinkHC + availHC));
 
       dayResults.push({
         date: inp.date,
         openSec: inp.openSec,
         closeSec: inp.closeSec,
+        hcMode: hcMode,
+        hcAmbiguous: dayHcAmbiguous,
+        hcBlocked: dayHcAmbiguous,
+        hcWarning: dayHcWarning,
+        distinctHCValues: distinctHCValues,
         hcOverride: ov.hc != null ? ov.hc : null,
-        hcAssumed: rDay ? Boolean(rDay.hcAssumed) : false,
+        hcAssumed: rDay && !dayHcAmbiguous ? Boolean(rDay.hcAssumed) : false,
         poolHC: poolHC,
+        rosterPoolHC: poolHC,
         dayHC: dayHC,
         offCount: offDayCount,
         gapDaily: gapDaily,
@@ -4029,7 +4355,15 @@
     }
 
     var achievement = K.computeAchievement(dayResults, settings, null);
-    return { days: dayResults, achievement: achievement };
+    var evalBlocked = dayResults.some(function (d) { return d.hcAmbiguous; });
+    return {
+      days: dayResults,
+      achievement: achievement,
+      hcBlocked: evalBlocked,
+      hcAmbiguousDays: dayResults.filter(function (d) { return d.hcAmbiguous; }).map(function (d) {
+        return { date: d.date, distinctHCValues: d.distinctHCValues, warning: d.hcWarning };
+      })
+    };
   }
 
   /* Best-of-N ranking score tuple:
@@ -4227,19 +4561,31 @@
 
   /* Single canonical entry point shared by the UI screen and automated validation */
   function buildPlan(dayInputs, settings) {
+    var hcMode = settings.hcMode === 'INTERVAL' ? 'INTERVAL' : 'DAILY_POOL';
     var pre = evaluatePlan(dayInputs, settings, null);
     var dayModels = pre.days.map(function (d, i) {
       var inp = dayInputs[i] || {};
       var dov = inp.override || {};
-      var inputHC = null;
+      var hcSeen = {}, distinctHC = [];
       if (inp.intervals) {
         for (var j = 0; j < inp.intervals.length; j++) {
           var h = inp.intervals[j].hc;
           if (h != null && h !== '' && isFinite(Number(h))) {
-            inputHC = Number(h);
-            break;
+            var hn = Number(h);
+            if (!hcSeen[hn]) { hcSeen[hn] = true; distinctHC.push(hn); }
           }
         }
+      }
+      distinctHC.sort(function (a, b) { return a - b; });
+      var hcAmbiguous = (hcMode === 'DAILY_POOL' && distinctHC.length > 1 && dov.hc == null);
+      var hcWarning = hcAmbiguous
+        ? (d.date + ': multiple distinct HC values (' + distinctHC.join(', ') + ') found under DAILY_POOL mode; switch to INTERVAL mode or set a Daily HC override.')
+        : '';
+      var inputHC = null;
+      if (hcMode === 'INTERVAL') {
+        inputHC = distinctHC.length > 0 ? Math.max.apply(null, distinctHC) : null;
+      } else if (distinctHC.length === 1) {
+        inputHC = distinctHC[0];
       }
       var openSec = d.openSec;
       var closeSec = d.closeSec;
@@ -4257,13 +4603,21 @@
         closeSec: closeSec,
         intervals: d.intervals,
         inputHC: inputHC,
+        distinctHCValues: distinctHC,
+        hcAmbiguous: hcAmbiguous,
+        hcWarning: hcWarning,
         hcOverride: dov.hc != null ? dov.hc : null,
         offOverride: dov.offCount != null ? dov.offCount : null
       };
     });
     var roster = generateWeeklyRoster(dayModels, settings, { seed: 0 });
     var evalRes = evaluatePlan(dayInputs, settings, roster);
-    return { roster: roster, evalRes: evalRes };
+    return {
+      roster: roster,
+      evalRes: evalRes,
+      hcBlocked: Boolean(roster.hcBlocked || evalRes.hcBlocked),
+      hcAmbiguousDays: roster.hcAmbiguousDays || []
+    };
   }
 
   root.WFM_SCHED = {
@@ -4524,8 +4878,64 @@
     return (typeof n === 'number' && isFinite(n)) ? n : null;
   }
 
+  /* Model-dependent required CSV columns */
+  function getRequiredFieldsForModel(model) {
+    var m = model || 'ERLANG_AMAX';
+    var req = ['date', 'interval', 'volume', 'aht'];
+    if (m === 'ERLANG_A') req.push('avgPatience');
+    else if (m === 'ERLANG_AMAX') req.push('maxPatience');
+    return req;
+  }
+  function isFieldRequiredForModel(key, model) {
+    return getRequiredFieldsForModel(model).indexOf(key) >= 0;
+  }
+
+  /* Validate already-imported dayInputs when the user switches queueing models */
+  function validateDayInputsForModel(dayInputs, model) {
+    var m = model || 'ERLANG_AMAX';
+    var errors = [];
+    var warnings = [];
+    if (!Array.isArray(dayInputs) || dayInputs.length === 0) {
+      return { ok: true, model: m, errors: errors, warnings: warnings };
+    }
+    if (m === 'ERLANG_C' || m === 'ERLANG_B') {
+      return { ok: true, model: m, errors: errors, warnings: warnings };
+    }
+    var missingRows = 0, sampleRef = '';
+    for (var d = 0; d < dayInputs.length; d++) {
+      var ivs = dayInputs[d].intervals || [];
+      for (var i = 0; i < ivs.length; i++) {
+        var iv = ivs[i];
+        if (iv.isFilledMissing) continue;
+        if (m === 'ERLANG_A') {
+          if (iv.avgPatience == null || !isFinite(iv.avgPatience) || iv.avgPatience < 0) {
+            missingRows++;
+            if (!sampleRef) sampleRef = dayInputs[d].date + ' ' + iv.label;
+          }
+        } else if (m === 'ERLANG_AMAX') {
+          if (iv.maxPatience == null || !isFinite(iv.maxPatience) || iv.maxPatience < 0) {
+            missingRows++;
+            if (!sampleRef) sampleRef = dayInputs[d].date + ' ' + iv.label;
+          }
+        }
+      }
+    }
+    if (missingRows > 0) {
+      var fieldName = m === 'ERLANG_A' ? 'Average patience (s)' : 'Maximum patience (s)';
+      errors.push({
+        field: fieldName,
+        count: missingRows,
+        reason: m + ' requires "' + fieldName + '". ' + missingRows + ' imported row(s) are missing valid values (first: ' + sampleRef + '). Re-import CSV with that column or switch models.'
+      });
+    }
+    return { ok: errors.length === 0, model: m, errors: errors, warnings: warnings };
+  }
+
   /* Validate mapped CSV rows and group into dayInputs */
-  function ingestMappedData(parsed, colMap, dateFmt, intervalSec, defaultFillMissing) {
+  function ingestMappedData(parsed, colMap, dateFmt, intervalSec, defaultFillMissing, opts) {
+    var o = opts || {};
+    var model = o.model || 'ERLANG_AMAX';
+    var hcMode = o.hcMode === 'INTERVAL' ? 'INTERVAL' : 'DAILY_POOL';
     var ivSec = intervalSec > 0 ? intervalSec : 1800;
     var errors = [];
     var warnings = [];
@@ -4533,17 +4943,17 @@
     var duplicates = [];
     var seenKeys = {};
 
-    // Verify required columns mapped
+    // Verify model-dependent required columns are mapped
     for (var s = 0; s < SCHEMA.length; s++) {
-      if (SCHEMA[s].required && (colMap[SCHEMA[s].key] == null || colMap[SCHEMA[s].key] < 0)) {
-        errors.push({ row: 0, field: SCHEMA[s].label, reason: 'Required column "' + SCHEMA[s].label + '" is not mapped.' });
+      if (isFieldRequiredForModel(SCHEMA[s].key, model) && (colMap[SCHEMA[s].key] == null || colMap[SCHEMA[s].key] < 0)) {
+        errors.push({ row: 0, field: SCHEMA[s].label, reason: 'Required column "' + SCHEMA[s].label + '" for ' + model + ' is not mapped.' });
       }
     }
-    if (errors.length > 0) return { ok: false, errors: errors, warnings: warnings, duplicates: duplicates, missingIntervals: [], dayInputs: [], rowCount: 0 };
+    if (errors.length > 0) return { ok: false, model: model, hcMode: hcMode, hcAudit: {}, errors: errors, warnings: warnings, duplicates: duplicates, missingIntervals: [], dayInputs: [], rowCount: 0 };
 
     if (dateFmt === 'AMBIGUOUS' || dateFmt === 'MIXED' || dateFmt === 'UNKNOWN') {
       errors.push({ row: 0, field: 'Date', reason: 'Date format must be explicitly selected (DD/MM/YYYY, MM/DD/YYYY, or YYYY-MM-DD) before accepting import.' });
-      return { ok: false, errors: errors, warnings: warnings, duplicates: duplicates, missingIntervals: [], dayInputs: [], rowCount: 0 };
+      return { ok: false, model: model, hcMode: hcMode, hcAudit: {}, errors: errors, warnings: warnings, duplicates: duplicates, missingIntervals: [], dayInputs: [], rowCount: 0 };
     }
 
     for (var r = 0; r < parsed.rows.length; r++) {
@@ -4561,13 +4971,38 @@
       if (vol == null || vol < 0) { errors.push({ row: rowNum, field: 'Inbound volume', reason: 'Volume must be a number >= 0 (got "' + g('volume') + '").' }); continue; }
       var aht = parseDurationSec(g('aht'));
       if (aht == null || aht < 0 || (vol > 0 && aht === 0)) { errors.push({ row: rowNum, field: 'Inbound AHT', reason: 'Invalid AHT "' + g('aht') + '".' }); continue; }
-      var maxPat = parseDurationSec(g('maxPatience'));
-      if (maxPat == null || maxPat < 0) { errors.push({ row: rowNum, field: 'Maximum patience', reason: 'Invalid max patience "' + g('maxPatience') + '".' }); continue; }
+
+      var rawMaxPat = g('maxPatience');
+      var maxPat = null;
+      if (rawMaxPat !== '') {
+        maxPat = parseDurationSec(rawMaxPat);
+        if (maxPat == null || maxPat < 0) {
+          if (model === 'ERLANG_AMAX') { errors.push({ row: rowNum, field: 'Maximum patience', reason: 'Invalid max patience "' + rawMaxPat + '".' }); continue; }
+          warnings.push('Row ' + rowNum + ': invalid maximum patience ignored.');
+          maxPat = null;
+        }
+      } else if (model === 'ERLANG_AMAX') {
+        errors.push({ row: rowNum, field: 'Maximum patience', reason: 'Maximum patience is required for ERLANG_AMAX (row ' + rowNum + ').' });
+        continue;
+      }
+
+      var rawAvgPat = g('avgPatience');
+      var avgPat = null;
+      if (rawAvgPat !== '') {
+        avgPat = parseDurationSec(rawAvgPat);
+        if (avgPat == null || avgPat < 0) {
+          if (model === 'ERLANG_A') { errors.push({ row: rowNum, field: 'Average patience', reason: 'Invalid average patience "' + rawAvgPat + '".' }); continue; }
+          warnings.push('Row ' + rowNum + ': invalid average patience ignored.');
+          avgPat = null;
+        }
+      } else if (model === 'ERLANG_A') {
+        errors.push({ row: rowNum, field: 'Average patience', reason: 'Average patience is required for ERLANG_A (row ' + rowNum + ').' });
+        continue;
+      }
+
       var abs = g('absenteeism') !== '' ? parsePct(g('absenteeism')) : null;
       if (g('absenteeism') !== '' && (abs == null || abs < 0 || abs >= 1)) { warnings.push('Row ' + rowNum + ': absenteeism must be 0–99.9%; ignored.'); abs = null; }
 
-      var avgPat = g('avgPatience') !== '' ? parseDurationSec(g('avgPatience')) : null;
-      if (g('avgPatience') !== '' && (avgPat == null || avgPat < 0)) warnings.push('Row ' + rowNum + ': invalid average patience ignored.');
       var obVol = g('outboundVolume') !== '' ? parseNumber(g('outboundVolume')) : 0;
       if (obVol == null || obVol < 0) { warnings.push('Row ' + rowNum + ': invalid outbound volume treated as 0.'); obVol = 0; }
       var obAht = g('outboundAHT') !== '' ? parseDurationSec(g('outboundAHT')) : 0;
@@ -4590,7 +5025,7 @@
       });
     }
 
-    // Group by date, sort intervals, detect missing 30-min intervals
+    // Group by date, sort intervals, detect missing intervals & HC ambiguity
     var byDate = {};
     for (var vi = 0; vi < validRows.length; vi++) {
       var vr = validRows[vi];
@@ -4600,6 +5035,7 @@
     var dates = Object.keys(byDate).sort();
     var missingIntervals = [];
     var dayInputs = [];
+    var hcAudit = {};
 
     for (var di = 0; di < dates.length; di++) {
       var dt = dates[di];
@@ -4607,7 +5043,19 @@
       var openSec = list[0].startSec;
       var closeSec = list[list.length - 1].startSec + ivSec;
       var mapSec = {};
-      for (var li = 0; li < list.length; li++) mapSec[list[li].startSec] = list[li];
+      var hcSeen = {}, distinctHC = [], missingHC = 0;
+      for (var li = 0; li < list.length; li++) {
+        mapSec[list[li].startSec] = list[li];
+        if (list[li].hc != null && isFinite(list[li].hc)) {
+          if (!hcSeen[list[li].hc]) { hcSeen[list[li].hc] = true; distinctHC.push(list[li].hc); }
+        } else missingHC++;
+      }
+      distinctHC.sort(function (a, b) { return a - b; });
+      var ambDaily = distinctHC.length > 1;
+      hcAudit[dt] = { distinctHCValues: distinctHC, ambiguousDailyPool: ambDaily, missingHC: missingHC };
+      if (hcMode === 'DAILY_POOL' && ambDaily) {
+        warnings.push(dt + ': multiple distinct HC values (' + distinctHC.join(', ') + ') found under DAILY_POOL mode. Switch to INTERVAL mode or set a Daily HC override.');
+      }
 
       var filled = [];
       for (var s = openSec; s < closeSec; s += ivSec) {
@@ -4618,7 +5066,10 @@
           if (defaultFillMissing) {
             filled.push({
               date: dt, startSec: s, label: fmtSecToHHMM(s),
-              calls: 0, aht: 0, maxPatience: list[0].maxPatience || 180, absenteeism: list[0].absenteeism != null ? list[0].absenteeism : 0, avgPatience: null,
+              calls: 0, aht: 0,
+              maxPatience: model === 'ERLANG_AMAX' ? (list[0].maxPatience != null ? list[0].maxPatience : null) : null,
+              absenteeism: list[0].absenteeism != null ? list[0].absenteeism : 0,
+              avgPatience: model === 'ERLANG_A' ? (list[0].avgPatience != null ? list[0].avgPatience : null) : null,
               outboundVolume: 0, outboundAHT: 0, hc: null, shrinkage: null,
               isFilledMissing: true
             });
@@ -4630,6 +5081,9 @@
 
     return {
       ok: dayInputs.length > 0 && errors.filter(function (e) { return e.row === 0; }).length === 0,
+      model: model,
+      hcMode: hcMode,
+      hcAudit: hcAudit,
       errors: errors,
       warnings: warnings,
       duplicates: duplicates,
@@ -4742,8 +5196,218 @@
     return xml.join('\n');
   }
 
+  /* Pure-JS zero-dependency offline OOXML (.xlsx) PKZIP 2.0 writer (STORE method) */
+  var CRC32_TABLE = (function () {
+    var t = new Uint32Array(256);
+    for (var n = 0; n < 256; n++) {
+      var c = n;
+      for (var k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+  function crc32Bytes(u8) {
+    var c = 0xFFFFFFFF;
+    for (var i = 0; i < u8.length; i++) c = CRC32_TABLE[(c ^ u8[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  function utf8Bytes(str) {
+    var s = String(str);
+    var out = [];
+    for (var i = 0; i < s.length; i++) {
+      var cp = s.charCodeAt(i);
+      if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < s.length) {
+        var lo = s.charCodeAt(i + 1);
+        if (lo >= 0xDC00 && lo <= 0xDFFF) {
+          cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+          i++;
+        }
+      }
+      if (cp < 0x80) out.push(cp);
+      else if (cp < 0x800) out.push(0xC0 | (cp >> 6), 0x80 | (cp & 0x3F));
+      else if (cp < 0x10000) out.push(0xE0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3F), 0x80 | (cp & 0x3F));
+      else out.push(0xF0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3F), 0x80 | ((cp >> 6) & 0x3F), 0x80 | (cp & 0x3F));
+    }
+    return new Uint8Array(out);
+  }
+  function excelColName(idx0) {
+    var n = idx0 + 1, name = '';
+    while (n > 0) {
+      var rem = (n - 1) % 26;
+      name = String.fromCharCode(65 + rem) + name;
+      n = Math.floor((n - 1) / 26);
+    }
+    return name;
+  }
+  function stripXmlCtrl(s) {
+    return String(s).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '');
+  }
+  function neutralizeFormulaText(val) {
+    var str = stripXmlCtrl(val);
+    var trimmed = str.replace(/^\s+/, '');
+    if (trimmed.length > 0 && '=+-@\t\r'.indexOf(trimmed[0]) >= 0 && !/^-\d+(\.\d+)?$/.test(trimmed)) {
+      str = "'" + str;
+    }
+    return str;
+  }
+  function buildZipStore(files) {
+    var localParts = [];
+    var centralParts = [];
+    var offset = 0;
+    function wU16(arr, pos, v) { arr[pos] = v & 0xFF; arr[pos + 1] = (v >>> 8) & 0xFF; }
+    function wU32(arr, pos, v) { arr[pos] = v & 0xFF; arr[pos + 1] = (v >>> 8) & 0xFF; arr[pos + 2] = (v >>> 16) & 0xFF; arr[pos + 3] = (v >>> 24) & 0xFF; }
+
+    for (var i = 0; i < files.length; i++) {
+      var nameBytes = utf8Bytes(files[i].name);
+      var dataBytes = typeof files[i].data === 'string' ? utf8Bytes(files[i].data) : files[i].data;
+      var crc = crc32Bytes(dataBytes);
+      var size = dataBytes.length;
+
+      var lfh = new Uint8Array(30 + nameBytes.length);
+      wU32(lfh, 0, 0x04034B50); // Local file header signature
+      wU16(lfh, 4, 20);         // Version needed (2.0)
+      wU16(lfh, 6, 0x0800);     // UTF-8 filename flag
+      wU16(lfh, 8, 0);          // Compression = STORE
+      wU16(lfh, 10, 0);         // Mod time
+      wU16(lfh, 12, 0x5521);    // Mod date (2022-09-01 fixed deterministic)
+      wU32(lfh, 14, crc);
+      wU32(lfh, 18, size);
+      wU32(lfh, 22, size);
+      wU16(lfh, 26, nameBytes.length);
+      wU16(lfh, 28, 0);
+      lfh.set(nameBytes, 30);
+      localParts.push(lfh, dataBytes);
+
+      var cdh = new Uint8Array(46 + nameBytes.length);
+      wU32(cdh, 0, 0x02014B50); // Central dir signature
+      wU16(cdh, 4, 20);         // Version made by
+      wU16(cdh, 6, 20);         // Version needed
+      wU16(cdh, 8, 0x0800);     // UTF-8 flag
+      wU16(cdh, 10, 0);         // Compression = STORE
+      wU16(cdh, 12, 0);         // Mod time
+      wU16(cdh, 14, 0x5521);    // Mod date
+      wU32(cdh, 16, crc);
+      wU32(cdh, 20, size);
+      wU32(cdh, 24, size);
+      wU16(cdh, 28, nameBytes.length);
+      wU16(cdh, 30, 0);
+      wU16(cdh, 32, 0);
+      wU16(cdh, 34, 0);
+      wU16(cdh, 36, 0);
+      wU32(cdh, 38, 0);
+      wU32(cdh, 42, offset);
+      cdh.set(nameBytes, 46);
+      centralParts.push(cdh);
+
+      offset += lfh.length + dataBytes.length;
+    }
+
+    var cdSize = 0;
+    for (var ci = 0; ci < centralParts.length; ci++) cdSize += centralParts[ci].length;
+    var eocd = new Uint8Array(22);
+    wU32(eocd, 0, 0x06054B50); // End of central dir signature
+    wU16(eocd, 4, 0);
+    wU16(eocd, 6, 0);
+    wU16(eocd, 8, files.length);
+    wU16(eocd, 10, files.length);
+    wU32(eocd, 12, cdSize);
+    wU32(eocd, 16, offset);
+    wU16(eocd, 20, 0);
+
+    var totalLen = offset + cdSize + eocd.length;
+    var out = new Uint8Array(totalLen);
+    var p = 0;
+    for (var lp = 0; lp < localParts.length; lp++) { out.set(localParts[lp], p); p += localParts[lp].length; }
+    for (var cp = 0; cp < centralParts.length; cp++) { out.set(centralParts[cp], p); p += centralParts[cp].length; }
+    out.set(eocd, p);
+    return out;
+  }
+  function toXlsxBytes(sheetName, headers, rows) {
+    var safeName = escapeXml(sanitizeSheetName(sheetName));
+    var sXml = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'];
+    sXml.push('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>');
+    sXml.push('<row r="1">');
+    for (var h = 0; h < headers.length; h++) {
+      var hRef = excelColName(h) + '1';
+      var hVal = escapeXml(neutralizeFormulaText(headers[h] == null ? '' : headers[h]));
+      sXml.push('<c r="' + hRef + '" s="1" t="inlineStr"><is><t xml:space="preserve">' + hVal + '</t></is></c>');
+    }
+    sXml.push('</row>');
+    for (var r = 0; r < rows.length; r++) {
+      var row = rows[r];
+      var rNum = r + 2;
+      sXml.push('<row r="' + rNum + '">');
+      for (var c = 0; c < row.length; c++) {
+        var val = row[c];
+        var ref = excelColName(c) + rNum;
+        if (val === null || val === undefined || val === '') {
+          continue;
+        } else if (typeof val === 'number' && isFinite(val)) {
+          sXml.push('<c r="' + ref + '"><v>' + val + '</v></c>');
+        } else {
+          var tVal = escapeXml(neutralizeFormulaText(val));
+          sXml.push('<c r="' + ref + '" t="inlineStr"><is><t xml:space="preserve">' + tVal + '</t></is></c>');
+        }
+      }
+      sXml.push('</row>');
+    }
+    sXml.push('</sheetData></worksheet>');
+
+    var files = [
+      {
+        name: '[Content_Types].xml',
+        data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+          '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+          '<Default Extension="xml" ContentType="application/xml"/>' +
+          '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+          '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+          '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+          '</Types>'
+      },
+      {
+        name: '_rels/.rels',
+        data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+          '</Relationships>'
+      },
+      {
+        name: 'xl/workbook.xml',
+        data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+          '<sheets><sheet name="' + safeName + '" sheetId="1" r:id="rId1"/></sheets>' +
+          '</workbook>'
+      },
+      {
+        name: 'xl/_rels/workbook.xml.rels',
+        data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+          '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+          '</Relationships>'
+      },
+      {
+        name: 'xl/styles.xml',
+        data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+          '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts>' +
+          '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1F1F24"/><bgColor indexed="64"/></patternFill></fill></fills>' +
+          '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
+          '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+          '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs>' +
+          '</styleSheet>'
+      },
+      { name: 'xl/worksheets/sheet1.xml', data: sXml.join('') }
+    ];
+    return buildZipStore(files);
+  }
+
   root.WFM_DATA = {
     SCHEMA: SCHEMA,
+    getRequiredFieldsForModel: getRequiredFieldsForModel,
+    isFieldRequiredForModel: isFieldRequiredForModel,
+    validateDayInputsForModel: validateDayInputsForModel,
     stripBOM: stripBOM,
     detectDelimiter: detectDelimiter,
     parseCSV: parseCSV,
@@ -4758,7 +5422,8 @@
     generateSampleCSV: generateSampleCSV,
     safeCsvCell: safeCsvCell,
     toCsv: toCsv,
-    toExcelXML: toExcelXML
+    toExcelXML: toExcelXML,
+    toXlsxBytes: toXlsxBytes
   };
 })(typeof self !== 'undefined' ? self : window);
 </script>
@@ -4884,6 +5549,17 @@
     document.body.removeChild(a);
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   }
+  function downloadBytes(filename, bytes, mime) {
+    var blob = new Blob([bytes], { type: mime || 'application/octet-stream' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
 
   /* Application State (strictly in-memory: NO localStorage / sessionStorage / indexedDB) */
   var STATE = {
@@ -4931,6 +5607,7 @@
       minStaffEnabled: false,
       minStaff: 2,
       intervalSec: 1800,
+      hcMode: 'DAILY_POOL',
       shrinkage: 0.12,
       absenteeism: 0.05,
       adherence: 0.92,
@@ -4960,6 +5637,7 @@
       bestOfNCount: 10,
       bestOfNTopK: 3
     },
+    modelValidation: null,
     testResults: null,
     vbaAudit: null,
     resultsOutdated: false,
@@ -5006,8 +5684,9 @@
     STATE.colMap = DT.autoMapColumns(STATE.parsedCSV.headers);
     STATE.dateInfo = DT.detectDateFormat(STATE.parsedCSV.rows.map(function (r) { return r[STATE.colMap.date]; }));
     STATE.dateFmtChoice = STATE.dateInfo.detected === 'ISO' ? 'ISO' : 'DMY';
-    var rep = DT.ingestMappedData(STATE.parsedCSV, STATE.colMap, STATE.dateFmtChoice, STATE.settings.intervalSec, true);
+    var rep = DT.ingestMappedData(STATE.parsedCSV, STATE.colMap, STATE.dateFmtChoice, STATE.settings.intervalSec, true, { model: STATE.settings.model, hcMode: STATE.settings.hcMode });
     STATE.ingestReport = rep;
+    STATE.modelValidation = DT.validateDayInputsForModel(rep.dayInputs, STATE.settings.model);
     STATE.dayInputs = rep.dayInputs;
     STATE.baseDayInputs = cloneDays(rep.dayInputs);
     STATE.roster = null;
@@ -5033,22 +5712,24 @@
       svgEl('line', { x1: 1.5, y1: 10, x2: 14.5, y2: 10, stroke: 'currentColor', 'stroke-width': 1 })
     ]);
   }
-  function excelBtn(filename, sheetName, getHeaders, getRows, label) {
+  function excelBtn(filename, sheetName, getHeaders, getRows, label, disabled, disabledTitle) {
     var btn = el('button', {
       class: 'btn-xlsx',
       type: 'button',
-      title: 'Export all rows to Excel (.xls)',
+      disabled: !!disabled,
+      title: disabled ? (disabledTitle || 'Export disabled while data issue is unresolved') : 'Export all rows as SpreadsheetML (.xls / Excel 2003 XML)',
       onclick: function () {
+        if (disabled) return;
         var hdrs = typeof getHeaders === 'function' ? getHeaders() : getHeaders;
         var rows = typeof getRows === 'function' ? getRows() : getRows;
         var xml = DT.toExcelXML(sheetName || 'Data', hdrs, rows);
         downloadText((filename || 'export') + '.xls', xml, 'application/vnd.ms-excel;charset=utf-8');
       }
-    }, [excelIconSVG(), el('span', { text: label || 'Excel' })]);
+    }, [excelIconSVG(), el('span', { text: label || 'Excel 2003 XLS' })]);
     return btn;
   }
 
-  /* Universal in-place paginated table with Excel export icon button */
+  /* Universal in-place paginated table with CSV, Excel 2003 XLS, and OOXML XLSX export buttons */
   function buildPagedTable(opts) {
     var id = opts.id;
     var headers = opts.headers || [];
@@ -5057,13 +5738,48 @@
     var defaultSize = opts.defaultSize || 10;
     var pageSize = STATE.tablePageSizes[id] != null ? STATE.tablePageSizes[id] : defaultSize;
     if (STATE.tablePages[id] == null) STATE.tablePages[id] = 1;
+    var expDisabled = Boolean(opts.exportDisabled);
+    var expDisabledReason = opts.exportDisabledReason || 'Exports are blocked until data issues are resolved.';
 
     var container = el('div', { style: 'display:flex;flex-direction:column;gap:4px;' });
     var countLabel = el('span', { class: 'muted num' });
     var exportHeadersPlain = headers.map(function (h) { return typeof h === 'string' ? h : h.label; });
+    var expBase = opts.exportName || id;
+    var expSheet = opts.sheetName || id;
+    var expHdrs = opts.exportHeaders || exportHeadersPlain;
+    var expRows = opts.exportRows || [];
+    var btnCsv = el('button', {
+      class: 'btn-xlsx',
+      type: 'button',
+      disabled: expDisabled,
+      title: expDisabled ? expDisabledReason : 'Export all rows as CSV (.csv)',
+      onclick: function () {
+        if (expDisabled) { showNotice(expDisabledReason, 'err'); return; }
+        var h = typeof expHdrs === 'function' ? expHdrs() : expHdrs;
+        var r = typeof expRows === 'function' ? expRows() : expRows;
+        downloadText(expBase + '.csv', DT.toCsv(h, r), 'text/csv;charset=utf-8');
+      }
+    }, [el('span', { text: 'CSV' })]);
+    var btnXlsx = el('button', {
+      class: 'btn-xlsx',
+      type: 'button',
+      disabled: expDisabled,
+      title: expDisabled ? expDisabledReason : 'Export all rows as OOXML Excel Workbook (.xlsx)',
+      onclick: function () {
+        if (expDisabled) { showNotice(expDisabledReason, 'err'); return; }
+        var h = typeof expHdrs === 'function' ? expHdrs() : expHdrs;
+        var r = typeof expRows === 'function' ? expRows() : expRows;
+        var bytes = DT.toXlsxBytes(expSheet, h, r);
+        downloadBytes(expBase + '.xlsx', bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      }
+    }, [excelIconSVG(), el('span', { text: 'XLSX' })]);
     var toolbar = el('div', { class: 'tbl-toolbar' }, [
       countLabel,
-      excelBtn(opts.exportName || id, opts.sheetName || id, opts.exportHeaders || exportHeadersPlain, opts.exportRows || [], opts.exportLabel || 'Excel')
+      el('div', { class: 'row', style: 'gap:6px;' }, [
+        btnCsv,
+        excelBtn(expBase, expSheet, expHdrs, expRows, opts.exportLabel || 'Excel 2003 XLS', expDisabled, expDisabledReason),
+        btnXlsx
+      ])
     ]);
 
     var theadTr = el('tr', null, headers.map(function (h) {
@@ -5244,6 +5960,11 @@
       showNotice('Load or import interval data before running the simulation.', 'warn');
       return;
     }
+    if (STATE.evalRes.hcBlocked || (STATE.roster && STATE.roster.hcBlocked)) {
+      showNotice('Simulation blocked: resolve DAILY_POOL HC ambiguity (confirm a daily pool HC per affected day or switch to INTERVAL HC mode).', 'err');
+      renderActiveView();
+      return;
+    }
     var targetDays = isScenario ? buildScenarioEval().days : STATE.evalRes.days;
     var targetSettings = isScenario ? buildScenarioSettings() : STATE.settings;
     // Strip circular/large fields for clean worker structured clone
@@ -5284,7 +6005,7 @@
     runJob('SIM', { days: daysPayload, opts: simOpts }, function (res) {
       if (isScenario) {
         STATE.scenarioSimRes = res;
-        showNotice('Scenario simulation complete (' + res.replications + ' reps, mean SL ' + fmtPct(res.overall.sl.mean) + ').', 'ok');
+        showNotice(res.integrityError ? 'Scenario simulation INTEGRITY ERROR: realized occupancy exceeded 100%.' : ('Scenario simulation complete (' + res.replications + ' reps, mean SL ' + fmtPct(res.overall.sl.mean) + ').'), res.integrityError ? 'err' : 'ok');
       } else {
         STATE.simRes = res;
         STATE.simOutdated = false;
@@ -5293,7 +6014,12 @@
         STATE.replay.idx = 0;
         stopReplayTimer();
         updateChrome();
-        showNotice('Simulation complete: ' + res.replications + ' reps · Mean SL ' + fmtPct(res.overall.sl.mean) + ' · Reliability ' + fmtPct(res.overall.hitRate) + '.', 'ok');
+        showNotice(
+          res.integrityError
+            ? ('INTEGRITY ERROR: Simulation realized occupancy exceeded 100% (' + fmtPct(res.overall.rawTotalOccupancy && res.overall.rawTotalOccupancy.mean, 2) + '). Exports blocked.')
+            : ('Simulation complete: ' + res.replications + ' reps · Mean SL ' + fmtPct(res.overall.sl.mean) + ' · Reliability ' + fmtPct(res.overall.hitRate) + '.'),
+          res.integrityError ? 'err' : 'ok'
+        );
       }
       renderActiveView();
     });
@@ -5302,6 +6028,11 @@
   function runBestOfNAsync() {
     if (!STATE.evalRes || !STATE.roster) {
       showNotice('Load data first before running Best-of-N optimization.', 'warn');
+      return;
+    }
+    if (STATE.evalRes.hcBlocked || STATE.roster.hcBlocked) {
+      showNotice('Best-of-N blocked: resolve DAILY_POOL HC ambiguity before optimizing schedules.', 'err');
+      renderActiveView();
       return;
     }
     var opts = {
@@ -5652,8 +6383,17 @@
       ])
     ]) : null;
 
+    var curModel = STATE.settings.model || 'ERLANG_AMAX';
+    var patReqMsg = curModel === 'ERLANG_A'
+      ? 'Selected model ERLANG_A requires Average patience (s). Maximum patience is optional.'
+      : (curModel === 'ERLANG_AMAX'
+        ? 'Selected model ERLANG_AMAX requires Maximum patience (s). Average patience is optional.'
+        : 'Selected model ' + curModel + ' requires no patience columns. Missing patience values will not be fabricated.');
+    var modelNotice = el('div', { class: 'notice', text: patReqMsg });
+
     var mapGrid = el('div', { class: 'grid grid-3' });
     DT.SCHEMA.forEach(function (f) {
+      var isReq = DT.isFieldRequiredForModel(f.key, curModel);
       var sel = el('select', {
         onchange: function (e) {
           STATE.colMap[f.key] = parseInt(e.target.value, 10);
@@ -5668,12 +6408,12 @@
         sel.appendChild(el('option', { value: String(idx), text: (idx + 1) + ': ' + h, selected: STATE.colMap[f.key] === idx }));
       });
       mapGrid.appendChild(el('div', { class: 'field' }, [
-        el('label', { text: f.label + (f.required ? ' *' : ' (optional)') }),
+        el('label', { text: f.label + (isReq ? ' *' : ' (optional)') }),
         sel
       ]));
     });
 
-    // Safe textContent preview table (paginated + Excel export)
+    // Safe textContent preview table (paginated + CSV/XLS/XLSX export)
     var prevTableNode = buildPagedTable({
       id: 'mapping-preview',
       headers: p.headers,
@@ -5690,7 +6430,7 @@
       el('div', { class: 'panel-head' }, [
         el('div', null, [
           el('h2', { class: 'panel-title', text: 'Column Mapping & Date Confirmation' }),
-          el('p', { class: 'panel-sub', text: 'Confirm required fields and resolve any ambiguous date format before accepting data.' })
+          el('p', { class: 'panel-sub', text: 'Confirm required fields for ' + curModel + ' and resolve any ambiguous date format before accepting data.' })
         ]),
         el('div', { class: 'row' }, [
           el('label', { class: 'check-row' }, [
@@ -5698,7 +6438,7 @@
             'Fill missing intervals as 0 volume'
           ]),
           el('button', { class: 'btn btn-primary btn-sm', onclick: function () {
-            var rep = DT.ingestMappedData(p, STATE.colMap, STATE.dateFmtChoice, STATE.settings.intervalSec, STATE.fillMissing);
+            var rep = DT.ingestMappedData(p, STATE.colMap, STATE.dateFmtChoice, STATE.settings.intervalSec, STATE.fillMissing, { model: STATE.settings.model, hcMode: STATE.settings.hcMode });
             STATE.ingestReport = rep;
             if (!rep.ok) {
               showNotice(rep.errors[0] ? rep.errors[0].reason : 'Mapping validation failed.', 'err');
@@ -5707,15 +6447,18 @@
             }
             STATE.dayInputs = rep.dayInputs;
             STATE.baseDayInputs = cloneDays(rep.dayInputs);
+            STATE.modelValidation = DT.validateDayInputsForModel(rep.dayInputs, STATE.settings.model);
             STATE.roster = null; STATE.baselineRoster = null; STATE.simRes = null; STATE.bestOfN = null;
             STATE.selectedDayIdx = 0;
             STATE.tablePages = {};
             recomputePlan(true, 'New CSV data imported');
-            showNotice('Accepted ' + rep.rowCount + ' rows across ' + rep.dayInputs.length + ' day(s). Re-run Results to refresh simulation.', 'warn');
+            var warnSuffix = rep.warnings && rep.warnings.length > 0 ? (' Warning: ' + rep.warnings[0]) : '';
+            showNotice('Accepted ' + rep.rowCount + ' rows across ' + rep.dayInputs.length + ' day(s).' + warnSuffix + ' Re-run Results to refresh simulation.', 'warn');
             switchView('results');
           } }, ['Accept & Build Plan'])
         ])
       ]),
+      modelNotice,
       dateBanner,
       mapGrid
     ]));
@@ -5755,16 +6498,31 @@
       ]);
     }
     function selField(label, key, options, hint) {
-      var sel = el('select', { onchange: function (e) { s[key] = e.target.value; recomputePlan(true, 'Setting "' + label + '" changed'); renderActiveView(); } },
+      var sel = el('select', { onchange: function (e) {
+        s[key] = e.target.value;
+        if (key === 'model') {
+          STATE.modelValidation = DT.validateDayInputsForModel(STATE.dayInputs, s.model);
+          if (STATE.modelValidation && !STATE.modelValidation.ok && STATE.modelValidation.errors[0]) {
+            showNotice(STATE.modelValidation.errors[0].reason, 'warn');
+          }
+        }
+        recomputePlan(true, 'Setting "' + label + '" changed');
+        renderActiveView();
+      } },
         options.map(function (o) { return el('option', { value: o[0], text: o[1], selected: s[key] === o[0] }); }));
       return el('div', { class: 'field' }, [el('label', { text: label }), sel, hint ? el('span', { class: 'field-hint', text: hint }) : null]);
     }
+
+    var mvBanner = (STATE.modelValidation && !STATE.modelValidation.ok && STATE.modelValidation.errors.length > 0)
+      ? el('div', { class: 'notice notice-warn', text: STATE.modelValidation.errors[0].reason })
+      : null;
 
     root.appendChild(el('div', { class: 'panel' }, [
       el('div', { class: 'panel-head' }, [
         el('h2', { class: 'panel-title', text: 'Analytical & Service Level Settings' }),
         el('span', { class: 'muted', text: 'Changes recalculate analytical staffing immediately and mark simulation outdated.' })
       ]),
+      mvBanner,
       el('div', { class: 'grid grid-4' }, [
         selField('Erlang model', 'model', [
           ['ERLANG_AMAX', 'Erlang A-Max (deterministic patience)'],
@@ -5803,11 +6561,15 @@
         ])
       ]),
       el('div', { class: 'grid grid-4' }, [
-        numField('Occupancy cap (%)', 'occCap', 100, 1, s.occCapEnabled ? 'Checked on total occupancy.' : 'Disabled — enable max occupancy cap above.', 10, 100, !s.occCapEnabled),
+        numField('Occupancy cap (%)', 'occCap', 100, 1, s.occCapEnabled ? 'Checked on total offered occupancy.' : 'Disabled — enable max occupancy cap above.', 10, 100, !s.occCapEnabled),
         numField('Minimum staffing (agents)', 'minStaff', null, 1, s.minStaffEnabled ? 'Applied even on 0-volume intervals.' : 'Disabled — enable minimum staffing floor above.', 0, 500, !s.minStaffEnabled),
         numField('Shrinkage % (excl. brk)', 'shrinkage', 100, 0.5, 'Vacation/sick/training only. Breaks separate.', 0, 90),
         numField('Adherence (%)', 'adherence', 100, 0.5, 'Separate multiplier from shrinkage.', 10, 100),
-        numField('Default max patience (s)', 'defaultMaxPatience', null, 5, 'Fallback if omitted in upload.', 0, 3600)
+        numField('Default max patience (s)', 'defaultMaxPatience', null, 5, 'Fallback if omitted in upload (A-Max only).', 0, 3600),
+        selField('HC interpretation mode', 'hcMode', [
+          ['DAILY_POOL', 'Daily pool (one HC per day)'],
+          ['INTERVAL', 'Interval-specific HC']
+        ], 'Explicitly defines how uploaded HC values are interpreted.')
       ])
     ]));
 
@@ -6128,6 +6890,62 @@
   /* =========================================================================
    * VIEW 04: RESULTS DASHBOARD + ACHIEVEMENT + SCENARIOS + HEATMAPS + EXPORTS
    * ========================================================================= */
+  function buildHcAmbiguityPanel(ambDays) {
+    var pendingVals = {};
+    var rows = ambDays.map(function (d) {
+      var defVal = d.distinctHCValues && d.distinctHCValues.length ? d.distinctHCValues[0] : '';
+      pendingVals[d.date] = defVal;
+      var inp = el('input', {
+        type: 'number', min: 0, max: 1000, step: 1, style: 'width:96px',
+        value: String(defVal),
+        oninput: function (e) { pendingVals[d.date] = e.target.value; }
+      });
+      return el('div', { class: 'row', style: 'justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,0.08);flex-wrap:wrap;' }, [
+        el('div', { text: d.date + ' · Uploaded distinct HC values: [' + (d.distinctHCValues || []).join(', ') + ']' }),
+        el('div', { class: 'row', style: 'gap:8px;' }, [
+          el('span', { class: 'muted', text: 'Confirm Daily Pool HC:' }),
+          inp,
+          el('button', {
+            class: 'btn btn-sm btn-primary',
+            type: 'button',
+            onclick: function () {
+              var v = parseFloat(pendingVals[d.date]);
+              if (!isFinite(v) || v < 0) { showNotice('Enter a valid non-negative integer Daily Pool HC for ' + d.date + '.', 'err'); return; }
+              for (var di = 0; di < STATE.dayInputs.length; di++) {
+                if (STATE.dayInputs[di].date === d.date) {
+                  STATE.dayInputs[di].override = STATE.dayInputs[di].override || {};
+                  STATE.dayInputs[di].override.hc = Math.floor(v);
+                }
+              }
+              recomputePlan(true, 'Confirmed Daily Pool HC = ' + Math.floor(v) + ' for ' + d.date);
+              renderActiveView();
+              showNotice('Daily Pool HC confirmed (' + Math.floor(v) + ') for ' + d.date + '.', 'ok');
+            }
+          }, ['Confirm Daily Pool HC'])
+        ])
+      ]);
+    });
+    return el('div', { class: 'panel', style: 'border-color:rgba(225,29,46,0.55);background:rgba(225,29,46,0.08);margin-bottom:12px;' }, [
+      el('div', { class: 'panel-head' }, [
+        el('div', null, [
+          el('h2', { class: 'panel-title', style: 'color:#FF9DA5;', text: 'HC INTERPRETATION BLOCKED (DAILY_POOL Ambiguity)' }),
+          el('p', { class: 'panel-sub', text: 'Multiple distinct interval HC values exist under DAILY_POOL mode. Roster generation, simulation, and exports are blocked until you either confirm a Daily Pool HC per day or switch to INTERVAL HC mode.' })
+        ]),
+        el('button', {
+          class: 'btn btn-sm btn-primary',
+          type: 'button',
+          onclick: function () {
+            STATE.settings.hcMode = 'INTERVAL';
+            recomputePlan(true, 'Switched HC interpretation mode to INTERVAL');
+            renderActiveView();
+            showNotice('Switched HC interpretation to INTERVAL mode. Interval HC values honored independently.', 'ok');
+          }
+        }, ['Switch to INTERVAL HC Mode'])
+      ]),
+      el('div', null, rows)
+    ]);
+  }
+
   function renderResults() {
     var root = document.getElementById('view-results');
     clearNode(root);
@@ -6163,6 +6981,24 @@
       ]));
     }
 
+    var ambDays = days.filter(function (d) { return d.hcAmbiguous; });
+    var isHcBlocked = Boolean(ev.hcBlocked || (STATE.roster && STATE.roster.hcBlocked) || ambDays.length > 0);
+    if (isHcBlocked) {
+      root.appendChild(buildHcAmbiguityPanel(ambDays));
+    } else {
+      root.appendChild(el('div', { class: 'notice' }, [
+        el('span', { text: 'Active HC Interpretation: ' + (s.hcMode === 'INTERVAL' ? 'INTERVAL (interval-specific scheduled HC)' : 'DAILY_POOL (single consistent daily pool HC per day)') })
+      ]));
+    }
+
+    var useSim = !!sim && !STATE.simOutdated && !isHcBlocked;
+    var hasIntegrityError = Boolean(useSim && sim.integrityError);
+    if (hasIntegrityError) {
+      var d0 = sim.integrityDiagnostics && sim.integrityDiagnostics[0];
+      var dMsg = d0 ? (' [' + (d0.date || '') + ' ' + (d0.intervalLabel || d0.scope || '') + (d0.agentId ? ' Agent ' + d0.agentId : '') + ': ' + d0.reason + ']') : '';
+      root.appendChild(el('div', { class: 'notice notice-err', text: 'INTEGRITY ERROR: Simulation realized occupancy violated valid bounds (>100% or zero denominator). Results cannot pass and simulation exports are blocked.' + dMsg }));
+    }
+
     // Aggregate weekly analytical KPIs
     var wOff = 0, wAns = 0, wAbn = 0, wInH = 0, wOutH = 0, wEff = 0, wAnsT = 0, wSh = 0, wAf = 0, wWait = 0, wReqPk = 0, wSchedPk = 0, wReqDaily = 0, wSchedDaily = 0;
     for (var i = 0; i < days.length; i++) {
@@ -6185,63 +7021,67 @@
     var wASA = wAns > 0 ? wWait / wAns : null;
     var wInOcc = wEff > 0 ? wInH / wEff : null;
     var wTotOcc = wEff > 0 ? (wInH + wOutH) / wEff : null;
-    var ach = K.computeAchievement(days, s, sim ? sim.overall.hitRate : null);
+    var ach = K.computeAchievement(days, s, useSim ? sim.overall.hitRate : null);
 
-    var useSim = !!sim && !STATE.simOutdated;
     var dispOff = useSim ? sim.overall.offered.mean : wOff;
     var dispAns = useSim ? sim.overall.answered.mean : wAns;
+    var dispBlk = (useSim && sim.overall.blocked) ? sim.overall.blocked.mean : 0;
     var dispAbn = useSim ? sim.overall.abandoned.mean : wAbn;
     var dispSL = useSim ? sim.overall.sl.mean : wSL.sl;
     var dispASA = useSim ? sim.overall.asa.mean : wASA;
     var dispAnsPct = useSim ? sim.overall.answerPct.mean : wSL.answerPct;
     var dispAbnPct = useSim ? sim.overall.abandonPct.mean : (wOff > 0 ? wAbn / wOff : null);
-    var dispOcc = useSim ? sim.overall.totalOccupancy.mean : wTotOcc;
-    var srcTag = useSim ? ('DES ' + sim.replications + ' reps') : modelLabel(s.model);
+    var dispOcc = useSim ? ((sim.overall.rawTotalOccupancy && sim.overall.rawTotalOccupancy.mean != null) ? sim.overall.rawTotalOccupancy.mean : sim.overall.totalOccupancy.mean) : wTotOcc;
+    var srcTag = isHcBlocked ? 'BLOCKED' : (useSim ? ('DES ' + sim.replications + ' reps') : modelLabel(s.model));
+    var hcModeLabel = s.hcMode === 'INTERVAL' ? 'Interval HC' : 'Daily pool HC';
+    var showBlockedKpi = s.model === 'ERLANG_B' || dispBlk > 0;
 
     // 12 Main KPIs
     var kpiRow = el('div', { class: 'kpi-grid' }, [
       makeKpi('Offered', fmtNum(dispOff, 0), srcTag + ' · OB excl.', null, 'Inbound offered calls only. Outbound workload is excluded from inbound offered and answered.'),
       makeKpi('Answered', fmtNum(dispAns, 0), srcTag, null, 'Inbound answered calls.'),
-      makeKpi('Abandoned', fmtNum(dispAbn, 0), srcTag, null, 'Inbound callers reaching max patience limit.'),
-      makeKpi('SL (Def ' + s.slDef + ')', fmtPct(dispSL), 'Target ≥ ' + fmtPct(s.targetSL, 0) + ' in ' + (s.targetSLSec != null ? s.targetSLSec : 20) + 's', dispSL != null && dispSL >= s.targetSL ? 'MET' : 'MISS', 'Definition ' + s.slDef + ' denominator: ' + (s.slDef === 'A' ? 'Offered − Short Abandons' : s.slDef === 'B' ? 'Answered' : s.slDef === 'D' ? 'Total Offered (incl. Short Abandons)' : 'Answered + Abandoned > T')),
-      makeKpi('ASA', fmtSec(dispASA), 'Target ≤ ' + s.targetASA + 's', dispASA != null && dispASA <= s.targetASA ? 'MET' : 'MISS', 'Average speed of answer for answered calls only.'),
-      makeKpi('Answer %', fmtPct(dispAnsPct), 'Ans / (Off − ShortAbn)', dispAnsPct != null && dispAnsPct >= s.targetAnswer ? 'MET' : 'MISS', 'Distinct from Service Level. Excludes short abandons ≤ ' + s.shortAbandonSec + 's.'),
-      makeKpi('Abandon %', fmtPct(dispAbnPct), 'Abandoned / Offered', null, 'Total abandoned divided by total offered inbound calls.'),
-      makeKpi('Total Occupancy', fmtPct(dispOcc), 'In: ' + fmtPct(useSim ? sim.overall.inboundOccupancy.mean : wInOcc) + ' · Cap ' + fmtPct(s.occCap, 0), dispOcc != null && dispOcc <= s.occCap ? 'MET' : 'WARN', 'Denominator: effective agent time (excl. breaks, shrinkage, adherence). Includes outbound handle time.'),
+      showBlockedKpi
+        ? makeKpi('Blocked', fmtNum(dispBlk, 0), srcTag + ' · Abn ' + fmtNum(dispAbn, 0), null, 'Erlang B calls rejected immediately with zero wait and no queue entry.')
+        : makeKpi('Abandoned', fmtNum(dispAbn, 0), srcTag, null, 'Inbound callers reaching max patience limit.'),
+      makeKpi('SL (Def ' + s.slDef + ')', isHcBlocked ? 'BLOCKED' : fmtPct(dispSL), 'Target ≥ ' + fmtPct(s.targetSL, 0) + ' in ' + (s.targetSLSec != null ? s.targetSLSec : 20) + 's', isHcBlocked ? 'MISS' : (dispSL != null && dispSL >= s.targetSL ? 'MET' : 'MISS'), 'Definition ' + s.slDef + ' denominator: ' + (s.slDef === 'A' ? 'Offered − Short Abandons' : s.slDef === 'B' ? 'Answered' : s.slDef === 'D' ? 'Total Offered (incl. Short Abandons)' : 'Answered + Abandoned > T')),
+      makeKpi('ASA', isHcBlocked ? 'BLOCKED' : fmtSec(dispASA), 'Target ≤ ' + s.targetASA + 's', isHcBlocked ? 'MISS' : (dispASA != null && dispASA <= s.targetASA ? 'MET' : 'MISS'), 'Average speed of answer for answered calls only.'),
+      makeKpi('Answer %', isHcBlocked ? 'BLOCKED' : fmtPct(dispAnsPct), 'Ans / (Off − ShortAbn)', isHcBlocked ? 'MISS' : (dispAnsPct != null && dispAnsPct >= s.targetAnswer ? 'MET' : 'MISS'), 'Distinct from Service Level. Excludes short abandons ≤ ' + s.shortAbandonSec + 's.'),
+      makeKpi('Abandon %', isHcBlocked ? 'BLOCKED' : fmtPct(dispAbnPct), 'Abandoned / Offered', null, 'Total abandoned divided by total offered inbound calls.'),
+      makeKpi('Total Occupancy', isHcBlocked ? 'BLOCKED' : fmtPct(dispOcc), hasIntegrityError ? 'INTEGRITY_ERROR (>100% raw)' : ('In: ' + fmtPct(useSim ? sim.overall.inboundOccupancy.mean : wInOcc) + ' · Cap ' + fmtPct(s.occCap, 0)), (isHcBlocked || hasIntegrityError) ? 'MISS' : (dispOcc != null && dispOcc <= s.occCap ? 'MET' : 'WARN'), 'Raw realized occupancy in DES without silent 100% clamping. Values >100% trigger INTEGRITY_ERROR.'),
       makeKpi('Required HC', STATE.roster ? String(STATE.roster.reqWeeklyHC) : String(Math.ceil(wReqPk)), 'Weekly roster req · Peak eff ' + wReqPk),
-      makeKpi('Scheduled HC', STATE.roster ? String(STATE.roster.rosterHC) : String(Math.ceil(wSchedPk)), 'Weekly pool · Peak sched ' + wSchedPk),
-      makeKpi('Staffing Gap', fmtSigned(wSchedDaily - wReqDaily, 0) + ' ag-d', 'Scheduled − Required HC-days', (wSchedDaily - wReqDaily) >= 0 ? 'MET' : 'MISS'),
-      makeKpi('Call-Weighted Ach', fmtPct(ach.callWeightedAchievement.pct), fmtNum(ach.callWeightedAchievement.missedCalls, 0) + ' calls in missed iv', ach.callWeightedAchievement.pct != null && ach.callWeightedAchievement.pct >= 0.8 ? 'MET' : 'WARN', 'Percent of offered calls in 30-min intervals meeting target. Excludes 0-volume intervals.')
+      makeKpi('Scheduled HC', isHcBlocked ? 'BLOCKED' : (STATE.roster ? String(STATE.roster.rosterHC) : String(Math.ceil(wSchedPk))), hcModeLabel + ' · Peak sched ' + wSchedPk),
+      makeKpi('Staffing Gap', isHcBlocked ? 'BLOCKED' : (fmtSigned(wSchedDaily - wReqDaily, 0) + ' ag-d'), 'Scheduled − Required HC-days', isHcBlocked ? 'MISS' : ((wSchedDaily - wReqDaily) >= 0 ? 'MET' : 'MISS')),
+      makeKpi('Call-Weighted Ach', isHcBlocked ? 'BLOCKED' : fmtPct(ach.callWeightedAchievement.pct), fmtNum(ach.callWeightedAchievement.missedCalls, 0) + ' calls in missed iv', isHcBlocked ? 'MISS' : (ach.callWeightedAchievement.pct != null && ach.callWeightedAchievement.pct >= 0.8 ? 'MET' : 'WARN'), 'Percent of offered calls in 30-min intervals meeting target. Excludes 0-volume intervals.')
     ]);
     root.appendChild(kpiRow);
 
     // 4 Separate Achievement Dimensions (never conflated!)
     root.appendChild(el('div', { class: 'ach-grid' }, [
       el('div', { class: 'ach-cell' }, [
-        el('div', { class: 'kpi-label' }, ['A. Daily Target Achievement', el('span', { class: ach.dailyTargetAchievement.pct >= 0.8 ? 'st-met' : 'st-miss', text: ach.dailyTargetAchievement.met + '/' + ach.dailyTargetAchievement.total + ' days' })]),
-        el('div', { class: 'kpi-val', text: fmtPct(ach.dailyTargetAchievement.pct) }),
+        el('div', { class: 'kpi-label' }, ['A. Daily Target Achievement', el('span', { class: isHcBlocked ? 'st-miss' : (ach.dailyTargetAchievement.pct >= 0.8 ? 'st-met' : 'st-miss'), text: isHcBlocked ? 'BLOCKED' : (ach.dailyTargetAchievement.met + '/' + ach.dailyTargetAchievement.total + ' days') })]),
+        el('div', { class: 'kpi-val', text: isHcBlocked ? 'BLOCKED' : fmtPct(ach.dailyTargetAchievement.pct) }),
         el('div', { class: 'kpi-sub', text: 'Did the daily total meet ' + (s.targetMode === 'ANSWER' ? 'Answer %' : 'SL & ASA') + '?' })
       ]),
       el('div', { class: 'ach-cell' }, [
-        el('div', { class: 'kpi-label' }, ['B. Interval Achievement', el('span', { class: 'muted num', text: ach.intervalAchievement.missed + ' missed' })]),
-        el('div', { class: 'kpi-val', text: fmtPct(ach.intervalAchievement.pct) }),
+        el('div', { class: 'kpi-label' }, ['B. Interval Achievement', el('span', { class: 'muted num', text: isHcBlocked ? 'BLOCKED' : (ach.intervalAchievement.missed + ' missed') })]),
+        el('div', { class: 'kpi-val', text: isHcBlocked ? 'BLOCKED' : fmtPct(ach.intervalAchievement.pct) }),
         el('div', { class: 'kpi-sub', text: ach.intervalAchievement.met + ' / ' + ach.intervalAchievement.total + ' active 30-min intervals met' })
       ]),
       el('div', { class: 'ach-cell' }, [
         el('div', { class: 'kpi-label' }, ['C. Call-Weighted Achievement', el('span', { class: 'muted num', text: fmtNum(ach.callWeightedAchievement.totalCalls, 0) + ' calls' })]),
-        el('div', { class: 'kpi-val', text: fmtPct(ach.callWeightedAchievement.pct) }),
+        el('div', { class: 'kpi-val', text: isHcBlocked ? 'BLOCKED' : fmtPct(ach.callWeightedAchievement.pct) }),
         el('div', { class: 'kpi-sub', text: 'Share of offered calls in met intervals (0-vol excl.)' })
       ]),
       el('div', { class: 'ach-cell' }, [
-        el('div', { class: 'kpi-label' }, ['D. Simulation Reliability', el('span', { class: 'muted num', text: sim ? sim.replications + ' reps' : 'Not run' })]),
-        el('div', { class: 'kpi-val', text: sim ? fmtPct(sim.overall.hitRate) : '—' }),
+        el('div', { class: 'kpi-label' }, ['D. Simulation Reliability', el('span', { class: hasIntegrityError ? 'st-miss' : 'muted num', text: hasIntegrityError ? 'INTEGRITY ERR' : (sim ? sim.replications + ' reps' : 'Not run') })]),
+        el('div', { class: 'kpi-val', text: isHcBlocked ? 'BLOCKED' : (hasIntegrityError ? 'ERROR' : (sim ? fmtPct(sim.overall.hitRate) : '—')) }),
         el('div', { class: 'kpi-sub', text: sim ? ('95% CI: ' + fmtPct(sim.overall.sl.ci95Low) + ' – ' + fmtPct(sim.overall.sl.ci95High) + (sim.lowConfidence ? ' (wide)' : '')) : 'Run simulation to measure random variation.' })
       ])
     ]));
 
-    if (sim) {
-      root.appendChild(el('div', { class: 'notice ' + (sim.lowConfidence ? 'notice-warn' : '') }, [
-        el('span', { text: 'Simulation summary (seed ' + sim.seed + ', ' + sim.distribution + '): SL P10 ' + fmtPct(sim.overall.sl.p10) + ' · P50 ' + fmtPct(sim.overall.sl.p50) + ' · P90 ' + fmtPct(sim.overall.sl.p90) + ' · ' + sim.confidenceNote + ' ' + sim.disclaimer })
+    if (sim && !isHcBlocked) {
+      root.appendChild(el('div', { class: 'notice ' + (sim.integrityError ? 'notice-err' : (sim.lowConfidence ? 'notice-warn' : '')) }, [
+        el('span', { text: 'Simulation summary (seed ' + sim.seed + ', ' + sim.distribution + ', status ' + (sim.integrityStatus || 'OK') + '): SL P10 ' + fmtPct(sim.overall.sl.p10) + ' · P50 ' + fmtPct(sim.overall.sl.p50) + ' · P90 ' + fmtPct(sim.overall.sl.p90) + ' · ' + sim.confidenceNote + ' ' + sim.disclaimer })
       ]));
     }
 
@@ -6254,9 +7094,9 @@
         daySel
       ]),
       el('div', { class: 'row' }, [
-        el('button', { class: 'btn btn-sm', onclick: function () { exportResultsCSV(days); } }, ['Export Results CSV']),
-        el('button', { class: 'btn btn-sm', onclick: function () { exportStaffingCSV(days); } }, ['Export Staffing CSV']),
-        el('button', { class: 'btn btn-sm', disabled: !sim, onclick: function () { exportSimCSV(sim); } }, ['Export Sim CSV'])
+        el('button', { class: 'btn btn-sm', disabled: isHcBlocked, title: isHcBlocked ? 'Blocked while DAILY_POOL HC is ambiguous' : '', onclick: function () { exportResultsCSV(days); } }, ['Export Results CSV']),
+        el('button', { class: 'btn btn-sm', disabled: isHcBlocked, title: isHcBlocked ? 'Blocked while DAILY_POOL HC is ambiguous' : '', onclick: function () { exportStaffingCSV(days); } }, ['Export Staffing CSV']),
+        el('button', { class: 'btn btn-sm', disabled: !sim || isHcBlocked || (sim && sim.integrityError), title: (sim && sim.integrityError) ? 'Blocked due to simulation occupancy integrity error' : (isHcBlocked ? 'Blocked while DAILY_POOL HC is ambiguous' : ''), onclick: function () { exportSimCSV(sim); } }, ['Export Sim CSV'])
       ])
     ]));
 
@@ -6325,12 +7165,12 @@
     var dExportRows = [];
     var dRows = days.map(function (d, idx) {
       var sm = sim && sim.daySummaries[idx] ? sim.daySummaries[idx] : null;
-      var slShow = (sm && !STATE.simOutdated) ? sm.sl.mean : d.sl;
-      var asaShow = (sm && !STATE.simOutdated) ? sm.asa.mean : d.asa;
-      var ansShow = (sm && !STATE.simOutdated) ? sm.answerPct.mean : d.answerPct;
-      var occShow = (sm && !STATE.simOutdated) ? sm.totalOccupancy.mean : d.totalOccupancy;
+      var slShow = (sm && !STATE.simOutdated && !d.hcBlocked) ? sm.sl.mean : d.sl;
+      var asaShow = (sm && !STATE.simOutdated && !d.hcBlocked) ? sm.asa.mean : d.asa;
+      var ansShow = (sm && !STATE.simOutdated && !d.hcBlocked) ? sm.answerPct.mean : d.answerPct;
+      var occShow = (sm && !STATE.simOutdated && !d.hcBlocked) ? sm.totalOccupancy.mean : d.totalOccupancy;
       var firstMiss = d.intervals.find(function (x) { return !x.targetMet && x.diagnosis; });
-      var driverTxt = d.targetMet ? '—' : (firstMiss ? firstMiss.diagnosis.primary : 'Insufficient staffing');
+      var driverTxt = d.hcBlocked ? 'HC ambiguous (DAILY_POOL)' : (d.targetMet ? '—' : (firstMiss ? firstMiss.diagnosis.primary : 'Insufficient staffing'));
       var obHasData = (d.outboundVolume || 0) > 0 && (d.outboundHours || 0) > 0;
       var obAhtVal = obHasData ? (d.outboundAHT != null ? d.outboundAHT : (d.outboundHours * 3600 / d.outboundVolume)) : 0;
       var obHandledShow = (sm && !STATE.simOutdated && obHasData) ? sm.outboundCalls : null;
@@ -6345,7 +7185,7 @@
         asaShow != null ? Number(asaShow.toFixed(2)) : '',
         ansShow != null ? Number((ansShow * 100).toFixed(2)) : '',
         occShow != null ? Number((occShow * 100).toFixed(2)) : '',
-        (d.targetMet ? 'MET' : 'MISS') + ' (' + fmtPct(d.callWeightedAchPct, 0) + ')',
+        (d.hcBlocked ? 'BLOCKED' : (d.targetMet ? 'MET' : 'MISS')) + ' (' + fmtPct(d.callWeightedAchPct, 0) + ')',
         driverTxt,
         d.outboundVolume || 0, Number(obAhtVal.toFixed(1)), Number((d.outboundHours || 0).toFixed(2)),
         obHandledShow != null ? Number(obHandledShow.toFixed(1)) : ''
@@ -6356,13 +7196,13 @@
         el('td', { class: 'num right', text: fmtSec(d.aht, 0) }),
         el('td', { class: 'num right', text: d.workloadHours.toFixed(1) + 'h' }),
         el('td', { class: 'num right', text: d.dailyReqHC }),
-        el('td', { class: 'num right', text: d.dailySchedHC }),
-        el('td', { class: 'num right', text: d.availPeak.toFixed(1) }),
-        el('td', { class: 'num right', text: fmtPct(slShow) }),
-        el('td', { class: 'num right', text: fmtSec(asaShow) }),
-        el('td', { class: 'num right', text: fmtPct(ansShow) }),
-        el('td', { class: 'num right', text: fmtPct(occShow) }),
-        el('td', { class: 'right' }, [el('span', { class: d.targetMet ? 'st-met' : 'st-miss', text: (d.targetMet ? 'MET' : 'MISS') + ' · ' + fmtPct(d.callWeightedAchPct, 0) })]),
+        el('td', { class: 'num right', text: d.hcBlocked ? 'BLOCKED' : d.dailySchedHC }),
+        el('td', { class: 'num right', text: d.hcBlocked ? 'BLOCKED' : d.availPeak.toFixed(1) }),
+        el('td', { class: 'num right', text: d.hcBlocked ? 'BLOCKED' : fmtPct(slShow) }),
+        el('td', { class: 'num right', text: d.hcBlocked ? 'BLOCKED' : fmtSec(asaShow) }),
+        el('td', { class: 'num right', text: d.hcBlocked ? 'BLOCKED' : fmtPct(ansShow) }),
+        el('td', { class: 'num right', text: d.hcBlocked ? 'BLOCKED' : fmtPct(occShow) }),
+        el('td', { class: 'right' }, [el('span', { class: d.targetMet ? 'st-met' : 'st-miss', text: d.hcBlocked ? 'BLOCKED' : ((d.targetMet ? 'MET' : 'MISS') + ' · ' + fmtPct(d.callWeightedAchPct, 0)) })]),
         el('td', { class: 'muted', text: driverTxt }),
         el('td', { class: 'num right', text: fmtNum(d.outboundVolume || 0, 0) }),
         el('td', { class: 'num right', text: obHasData ? fmtSec(obAhtVal, 0) : '—' }),
@@ -6391,7 +7231,9 @@
         exportRows: dExportRows,
         exportName: 'queuelab-daily-results',
         sheetName: 'Daily Results',
-        defaultSize: 10
+        defaultSize: 10,
+        exportDisabled: isHcBlocked || hasIntegrityError,
+        exportDisabledReason: isHcBlocked ? 'Exports blocked while DAILY_POOL HC ambiguity is unresolved.' : 'Exports blocked due to simulation integrity error.'
       })
     ]));
 
@@ -6510,6 +7352,9 @@
     }
     var baseEval = SC.evaluatePlan(STATE.baseDayInputs, STATE.settings, STATE.baselineRoster);
     var curEval = STATE.evalRes;
+    var ambDaysP = curEval.days.filter(function (d) { return d.hcAmbiguous; });
+    var isBlockedP = Boolean(curEval.hcBlocked || ambDaysP.length > 0);
+    if (isBlockedP) root.appendChild(buildHcAmbiguityPanel(ambDaysP));
 
     var pRowNodes = [];
     var pExportRows = [];
@@ -6555,12 +7400,12 @@
         bd.sl != null ? Number((bd.sl * 100).toFixed(2)) : '',
         cd.sl != null ? Number((cd.sl * 100).toFixed(2)) : '',
         cd.asa != null ? Number(cd.asa.toFixed(2)) : '',
-        cd.targetMet ? 'MET' : 'MISS'
+        cd.hcBlocked ? 'BLOCKED' : (cd.targetMet ? 'MET' : 'MISS')
       ]);
 
-      var schedTd = el('td', { class: 'num right', text: String(cd.dailySchedHC) });
+      var schedTd = el('td', { class: 'num right', text: cd.hcBlocked ? 'BLOCKED' : String(cd.dailySchedHC) });
       attachTip(schedTd, reconTip);
-      var availTd = el('td', { class: 'num right ' + (balanced ? '' : 'st-miss'), text: cd.availHC.toFixed(1) });
+      var availTd = el('td', { class: 'num right ' + (balanced ? '' : 'st-miss'), text: cd.hcBlocked ? 'BLOCKED' : cd.availHC.toFixed(1) });
       attachTip(availTd, (balanced ? 'Balanced: ' : 'Check: ') + reconTip);
 
       pRowNodes.push(el('tr', { class: cd.targetMet ? '' : 'row-miss' }, [
@@ -6577,10 +7422,10 @@
         el('td', null, [mkInp('adherence', 100, +(STATE.settings.adherence * 100).toFixed(1), 10, 100, 0.5)]),
         el('td', null, [mkInp('targetSL', 100, +(STATE.settings.targetSL * 100).toFixed(1), 1, 99.9, 1)]),
         el('td', { class: 'num right muted', text: fmtPct(bd.sl) }),
-        el('td', { class: 'num right', text: fmtPct(cd.sl) }),
-        el('td', { class: 'num right', text: fmtSec(cd.asa) }),
+        el('td', { class: 'num right', text: cd.hcBlocked ? 'BLOCKED' : fmtPct(cd.sl) }),
+        el('td', { class: 'num right', text: cd.hcBlocked ? 'BLOCKED' : fmtSec(cd.asa) }),
         el('td', { class: 'right' }, [
-          el('span', { class: cd.targetMet ? 'st-met' : 'st-miss', text: cd.targetMet ? 'MET' : 'MISS' })
+          el('span', { class: cd.hcBlocked ? 'st-miss' : (cd.targetMet ? 'st-met' : 'st-miss'), text: cd.hcBlocked ? 'BLOCKED' : (cd.targetMet ? 'MET' : 'MISS') })
         ]),
         el('td', null, [
           el('button', { class: 'btn btn-sm btn-ghost', onclick: function () {
@@ -6605,7 +7450,7 @@
             STATE.roster = null; recomputePlan(true, 'Daily Planner reset to original data'); renderPlanner();
             showNotice('Daily planner reset to original imported data.', 'ok');
           } }, ['Reset All Days']),
-          el('button', { class: 'btn btn-sm btn-primary', onclick: function () { runSimAsync(false); } }, ['Rerun Simulation'])
+          el('button', { class: 'btn btn-sm btn-primary', disabled: isBlockedP, onclick: function () { runSimAsync(false); } }, ['Rerun Simulation'])
         ])
       ]),
       buildPagedTable({
@@ -6625,7 +7470,9 @@
         exportRows: pExportRows,
         exportName: 'queuelab-daily-planner',
         sheetName: 'Daily Planner',
-        defaultSize: 10
+        defaultSize: 10,
+        exportDisabled: isBlockedP,
+        exportDisabledReason: 'Exports blocked while DAILY_POOL HC ambiguity is unresolved.'
       })
     ]));
   }
@@ -6671,6 +7518,10 @@
     var allCalls = dayLog.calls || [];
     var m = dayLog.metrics || {};
 
+    var simIntegrityErr = Boolean(sim.integrityError || m.integrityError);
+    if (simIntegrityErr) {
+      root.appendChild(el('div', { class: 'notice notice-err', text: 'INTEGRITY ERROR: Simulation realized occupancy exceeded 100% or had invalid denominator. Exports are disabled until resolved.' }));
+    }
     if (STATE.simOutdated) {
       root.appendChild(el('div', { class: 'notice notice-warn', text: 'Simulation call log is out of date after input/settings changes. Re-run simulation to refresh.' }));
     }
@@ -6687,7 +7538,7 @@
     root.appendChild(el('div', { class: 'kpi-grid' }, [
       makeKpi('Offered (IN)', fmtNum(m.offered || 0, 0), 'Rep 1 · ' + sq.date),
       makeKpi('Answered (IN)', fmtNum(m.answered || 0, 0), 'Handled by agents'),
-      makeKpi('Abandoned', fmtNum(m.abandoned || 0, 0), 'Short abn: ' + fmtNum(m.shortAbandons || 0, 0)),
+      makeKpi('Abandoned', fmtNum(m.abandoned || 0, 0), 'Short abn: ' + fmtNum(m.shortAbandons || 0, 0) + (((m.blocked || 0) > 0 || STATE.settings.model === 'ERLANG_B') ? ' · Blocked: ' + fmtNum(m.blocked || 0, 0) : '')),
       makeKpi('OB Offered / Done', fmtNum(m.outboundOffered || 0, 0) + ' / ' + fmtNum(m.outboundCalls || 0, 0), (m.outboundUnfinished || 0) > 0 ? m.outboundUnfinished + ' unfinished' : 'All handled'),
       makeKpi('Rep 1 SL', fmtPct(m.sl), 'Def ' + STATE.settings.slDef + ' · T=' + (STATE.settings.targetSLSec != null ? STATE.settings.targetSLSec : 20) + 's'),
       makeKpi('Rep 1 ASA', fmtSec(m.asa), 'Max wait ' + fmtSec(m.maxWait))
@@ -6700,7 +7551,7 @@
       ['ALL', 'All types'], ['Inbound', 'Inbound'], ['Outbound', 'Outbound']
     ].map(function (o) { return el('option', { value: o[0], text: o[1], selected: sq.type === o[0] }); }));
     var statusSel = el('select', { style: 'width:145px', onchange: function (e) { sq.status = e.target.value; renderTable(); } }, [
-      ['ALL', 'All statuses'], ['Answered', 'Answered'], ['Abandoned', 'Abandoned'],
+      ['ALL', 'All statuses'], ['Answered', 'Answered'], ['Blocked', 'Blocked'], ['Abandoned', 'Abandoned'],
       ['Short Abn', 'Short Abn'], ['Handled', 'Handled (OB)'], ['In Queue', 'In Queue'], ['Unfinished', 'Unfinished (OB)']
     ].map(function (o) { return el('option', { value: o[0], text: o[1], selected: sq.status === o[0] }); }));
     var ivSel = el('select', { style: 'width:118px', onchange: function (e) { sq.interval = e.target.value; renderTable(); } },
@@ -6745,7 +7596,7 @@
 
       var rowNodes = filtered.map(function (c) {
         var stCls = (c.status === 'Answered' || c.status === 'Handled') ? 'st-met'
-          : (c.status === 'Abandoned' || c.status === 'Unfinished') ? 'st-miss' : 'st-warn';
+          : (c.status === 'Blocked' || c.status === 'Abandoned' || c.status === 'Unfinished') ? 'st-miss' : 'st-warn';
         var slTxt = c.inSL === true ? 'MET' : (c.inSL === false ? 'MISS' : '—');
         var slCls = c.inSL === true ? 'st-met' : (c.inSL === false ? 'st-miss' : 'muted');
         return el('tr', null, [
@@ -6791,7 +7642,9 @@
         exportRows: expRows,
         exportName: 'queuelab-simulated-calls-' + sq.date,
         sheetName: 'Simulated Calls',
-        defaultSize: 25
+        defaultSize: 25,
+        exportDisabled: simIntegrityErr,
+        exportDisabledReason: 'Exports disabled due to simulation occupancy integrity error.'
       }));
     }
 
@@ -6835,6 +7688,10 @@
     var allEvents = dayLog.agentTimeline || [];
     var allAgents = dayLog.agents || [];
 
+    var saIntegrityErr = Boolean(sim.integrityError || (dayLog.metrics && dayLog.metrics.integrityError));
+    if (saIntegrityErr) {
+      root.appendChild(el('div', { class: 'notice notice-err', text: 'INTEGRITY ERROR: Simulation realized occupancy exceeded 100% or had invalid denominator. Exports are disabled until resolved.' }));
+    }
     if (STATE.simOutdated) {
       root.appendChild(el('div', { class: 'notice notice-warn', text: 'Simulation agent queue is out of date after input/settings changes. Re-run simulation to refresh.' }));
     }
@@ -6959,7 +7816,9 @@
         exportRows: expRows,
         exportName: 'queuelab-simulated-agent-timeline-' + sa.date,
         sheetName: 'Agent Timeline',
-        defaultSize: 25
+        defaultSize: 25,
+        exportDisabled: saIntegrityErr,
+        exportDisabledReason: 'Exports disabled due to simulation occupancy integrity error.'
       }));
     }
 
@@ -7054,7 +7913,9 @@
         exportRows: aExpRows,
         exportName: 'queuelab-simulated-agents-summary-' + sa.date,
         sheetName: 'Simulated Agents',
-        defaultSize: 25
+        defaultSize: 25,
+        exportDisabled: saIntegrityErr,
+        exportDisabledReason: 'Exports disabled due to simulation occupancy integrity error.'
       }));
     }
 
@@ -7069,6 +7930,16 @@
       return;
     }
     var r = STATE.roster;
+    var evalDays = STATE.evalRes && STATE.evalRes.days ? STATE.evalRes.days : [];
+    var ambDaysS = evalDays.filter(function (d) { return d.hcAmbiguous; });
+    var isSchedBlocked = Boolean(r.hcBlocked || (STATE.evalRes && STATE.evalRes.hcBlocked) || ambDaysS.length > 0);
+    if (isSchedBlocked) {
+      root.appendChild(buildHcAmbiguityPanel(ambDaysS));
+    } else {
+      root.appendChild(el('div', { class: 'notice' }, [
+        el('span', { text: 'Active HC Interpretation: ' + (STATE.settings.hcMode === 'INTERVAL' ? 'INTERVAL (interval-specific scheduled HC)' : 'DAILY_POOL (single consistent daily pool HC per day)') })
+      ]));
+    }
 
     // Best-of-N panel
     var bn = STATE.bestOfN;
@@ -7080,7 +7951,7 @@
         ]),
         el('div', { class: 'row' }, [
           el('button', { class: 'btn btn-sm', onclick: function () { recomputePlan(true); renderSchedules(); showNotice('Regenerated baseline weekly roster.', 'ok'); } }, ['Regenerate Roster']),
-          el('button', { class: 'btn btn-sm btn-primary', onclick: runBestOfNAsync }, ['Run Best-of-N'])
+          el('button', { class: 'btn btn-sm btn-primary', disabled: isSchedBlocked, title: isSchedBlocked ? 'Resolve DAILY_POOL HC ambiguity before running Best-of-N.' : '', onclick: runBestOfNAsync }, ['Run Best-of-N'])
         ])
       ])
     ]);
@@ -7132,7 +8003,9 @@
         exportRows: s3Export,
         exportName: 'queuelab-bestofn-stage3',
         sheetName: 'Best of N',
-        defaultSize: 10
+        defaultSize: 10,
+        exportDisabled: isSchedBlocked,
+        exportDisabledReason: 'Exports blocked while DAILY_POOL HC ambiguity is unresolved.'
       }));
     }
     root.appendChild(bnPanel);
@@ -7143,9 +8016,9 @@
     }
 
     // Daily HC reconciliation summary (links Daily Planner HC/Off/Abs/Shrink directly to Roster)
-    var evalDays = STATE.evalRes && STATE.evalRes.days ? STATE.evalRes.days : [];
     var reconRows = r.days.map(function (d, di) {
       var ed = evalDays[di] || {};
+      var dBlocked = Boolean(d.dayBlocked || ed.hcBlocked || ed.hcAmbiguous);
       var dHC = ed.dayHC != null ? ed.dayHC : r.rosterHC;
       var dOff = d.offCount != null ? d.offCount : Math.max(0, dHC - d.agents.length);
       var dSched = d.agents.length;
@@ -7154,22 +8027,23 @@
       var dAbs = ed.absHC != null ? ed.absHC : 0;
       var dShr = ed.shrinkHC != null ? ed.shrinkHC : 0;
       var dAvail = ed.availHC != null ? ed.availHC : dSched;
-      var ok = Math.abs(dHC - (dOff + dAbs + dShr + dAvail)) < 0.05 && (dOff + dSched === dHC);
+      var ok = !dBlocked && Math.abs(dHC - (dOff + dAbs + dShr + dAvail)) < 0.05 && (dOff + dSched === dHC);
       return el('tr', null, [
         el('td', { class: 'num', text: d.date }),
-        el('td', { class: 'num right', text: dHC + (r.hcAssumed ? ' (assumed)' : '') }),
-        el('td', { class: 'num right', text: String(dOff) }),
-        el('td', { class: 'num right', text: String(dSched) }),
+        el('td', { class: 'num right', text: dBlocked ? 'BLOCKED' : (dHC + (r.hcAssumed ? ' (assumed)' : '')) }),
+        el('td', { class: 'num right', text: dBlocked ? 'BLOCKED' : String(dOff) }),
+        el('td', { class: 'num right', text: dBlocked ? 'BLOCKED' : String(dSched) }),
         el('td', { class: 'num right muted', text: String(dReq) }),
-        el('td', { class: 'num right ' + (dGap < 0 ? 'st-miss' : ''), text: (dGap > 0 ? '+' : '') + dGap }),
-        el('td', { class: 'num right muted', text: dAbs.toFixed(1) }),
-        el('td', { class: 'num right muted', text: dShr.toFixed(1) }),
-        el('td', { class: 'num right', text: dAvail.toFixed(1) }),
-        el('td', { class: 'right' }, [el('span', { class: ok ? 'st-met' : 'st-miss', text: ok ? 'OK' : 'DIFF' })])
+        el('td', { class: 'num right ' + (dBlocked || dGap < 0 ? 'st-miss' : ''), text: dBlocked ? 'BLOCKED' : ((dGap > 0 ? '+' : '') + dGap) }),
+        el('td', { class: 'num right muted', text: dBlocked ? 'BLOCKED' : dAbs.toFixed(1) }),
+        el('td', { class: 'num right muted', text: dBlocked ? 'BLOCKED' : dShr.toFixed(1) }),
+        el('td', { class: 'num right', text: dBlocked ? 'BLOCKED' : dAvail.toFixed(1) }),
+        el('td', { class: 'right' }, [el('span', { class: ok ? 'st-met' : 'st-miss', text: dBlocked ? 'BLOCKED' : (ok ? 'OK' : 'DIFF') })])
       ]);
     });
     var reconExp = r.days.map(function (d, di) {
       var ed = evalDays[di] || {};
+      var dBlocked = Boolean(d.dayBlocked || ed.hcBlocked || ed.hcAmbiguous);
       var dHC = ed.dayHC != null ? ed.dayHC : r.rosterHC;
       var dOff = d.offCount != null ? d.offCount : Math.max(0, dHC - d.agents.length);
       var dSched = d.agents.length;
@@ -7178,12 +8052,13 @@
       var dAbs = ed.absHC != null ? ed.absHC : 0;
       var dShr = ed.shrinkHC != null ? ed.shrinkHC : 0;
       var dAvail = ed.availHC != null ? ed.availHC : dSched;
+      if (dBlocked) return [d.date, 'BLOCKED', 'BLOCKED', 'BLOCKED', dReq, 'BLOCKED', 'BLOCKED', 'BLOCKED', 'BLOCKED', 'BLOCKED'];
       return [d.date, dHC, dOff, dSched, dReq, dGap, Number(dAbs.toFixed(2)), Number(dShr.toFixed(2)), Number(dAvail.toFixed(2)), Math.abs(dHC - (dOff + dAbs + dShr + dAvail)) < 0.05 ? 'OK' : 'DIFF'];
     });
     root.appendChild(el('div', { class: 'panel' }, [
       el('div', { class: 'panel-head' }, [
         el('div', null, [
-          el('h2', { class: 'panel-title', text: 'Daily HC Reconciliation (Roster vs Planner)' + (r.hcAssumed ? ' — HC assumed' : '') }),
+          el('h2', { class: 'panel-title', text: 'Daily HC Reconciliation (Roster vs Planner)' + (isSchedBlocked ? ' — BLOCKED' : (r.hcAssumed ? ' — HC assumed' : '')) }),
           el('p', { class: 'panel-sub', text: 'HC = OFF + Scheduled = OFF + Abs + Shrink + Avail · Gap = Sched − Req S* (negative = shortage).' })
         ])
       ]),
@@ -7200,7 +8075,9 @@
         exportRows: reconExp,
         exportName: 'queuelab-hc-reconciliation',
         sheetName: 'HC Reconciliation',
-        defaultSize: 10
+        defaultSize: 10,
+        exportDisabled: isSchedBlocked,
+        exportDisabledReason: 'Exports blocked while DAILY_POOL HC ambiguity is unresolved.'
       })
     ]));
 
@@ -7213,7 +8090,13 @@
       attachTip(daysCell, ag.id + ': ' + ag.workDays.length + ' work days (max ' + r.maxWorkDays + '), ' + ag.offDays.length + ' off days');
       var cells = [el('td', { class: 'num', text: ag.id }), daysCell];
       var eRow = [ag.id, ag.workDays.length, ag.offDays.length];
-      r.days.forEach(function (d) {
+      r.days.forEach(function (d, di) {
+        var ed = evalDays[di] || {};
+        if (d.dayBlocked || ed.hcBlocked || ed.hcAmbiguous) {
+          cells.push(el('td', { class: 'st-miss center', text: 'BLOCKED' }));
+          eRow.push('BLOCKED');
+          return;
+        }
         var sh = ag.shiftsByDay[d.date];
         if (!sh) { cells.push(el('td', { class: 'muted center', text: 'OFF' })); eRow.push('OFF'); }
         else {
@@ -7231,10 +8114,10 @@
     root.appendChild(el('div', { class: 'panel' }, [
       el('div', { class: 'panel-head' }, [
         el('div', null, [
-          el('h2', { class: 'panel-title', text: 'Weekly Agent-Level Roster (' + r.rosterHC + ' agents · max ' + r.maxWorkDays + ' work / ' + r.offDays + ' off)' }),
+          el('h2', { class: 'panel-title', text: 'Weekly Agent-Level Roster (' + (isSchedBlocked ? 'BLOCKED — ' : '') + r.rosterHC + ' agents · max ' + r.maxWorkDays + ' work / ' + r.offDays + ' off)' }),
           el('p', { class: 'panel-sub', text: 'Consistent Agent IDs across the week · Hover any shift to inspect exact break allocations.' })
         ]),
-        el('button', { class: 'btn btn-sm', onclick: function () { exportRosterCSV(r); } }, ['Export CSV'])
+        el('button', { class: 'btn btn-sm', disabled: isSchedBlocked, title: isSchedBlocked ? 'Exports blocked while DAILY_POOL HC ambiguity is unresolved.' : '', onclick: function () { exportRosterCSV(r); } }, ['Export CSV'])
       ]),
       buildPagedTable({
         id: 'weekly-roster',
@@ -7244,7 +8127,9 @@
         exportRows: rExpRows,
         exportName: 'queuelab-weekly-roster',
         sheetName: 'Weekly Roster',
-        defaultSize: 10
+        defaultSize: 10,
+        exportDisabled: isSchedBlocked,
+        exportDisabledReason: 'Exports blocked while DAILY_POOL HC ambiguity is unresolved.'
       })
     ]));
   }
@@ -7555,6 +8440,7 @@
    * EXPORTS (formula-injection protected CSV via DT.toCsv)
    * ========================================================================= */
   function exportResultsCSV(days) {
+    if (STATE.evalRes && STATE.evalRes.hcBlocked) { showNotice('Export blocked: resolve DAILY_POOL HC ambiguity first.', 'err'); return; }
     var headers = ['Date', 'Offered', 'AHT_s', 'Workload_h', 'Req_Daily_HC', 'Sched_Daily_HC', 'Avail_Peak', 'SL_Def', 'SL', 'ASA_s', 'Answer_Pct', 'Abandon_Pct', 'Inbound_Occ', 'Total_Occ', 'Daily_Met', 'Interval_Ach_Pct', 'Call_Weighted_Ach_Pct', 'Outbound_Vol', 'Outbound_AHT_s', 'Outbound_Workload_h', 'Outbound_Handled'];
     var sim = STATE.simRes && !STATE.simOutdated ? STATE.simRes : null;
     var rows = days.map(function (d, idx) {
@@ -7566,6 +8452,7 @@
     downloadText('queuelab-results.csv', DT.toCsv(headers, rows), 'text/csv;charset=utf-8');
   }
   function exportStaffingCSV(days) {
+    if (STATE.evalRes && STATE.evalRes.hcBlocked) { showNotice('Export blocked: resolve DAILY_POOL HC ambiguity first.', 'err'); return; }
     var headers = ['Date', 'Interval', 'Calls', 'AHT', 'Erlangs', 'Req_Eff_Inbound', 'Req_Fractional', 'Req_Scheduled', 'Scheduled_HC', 'Breaks', 'Available', 'Effective_Inbound', 'Gap_Eff', 'Binding', 'SL', 'ASA', 'Target_Met'];
     var rows = [];
     days.forEach(function (d) {
@@ -7577,13 +8464,15 @@
   }
   function exportSimCSV(sim) {
     if (!sim) return;
-    var headers = ['Replication', 'Offered', 'Answered', 'Abandoned', 'Outbound_Calls', 'SL', 'Answer_Pct', 'Abandon_Pct', 'ASA_s', 'Max_Wait_s', 'Inbound_Occ', 'Total_Occ', 'Target_Met'];
+    if (sim.integrityError) { showNotice('Export blocked: simulation occupancy integrity error.', 'err'); return; }
+    var headers = ['Replication', 'Offered', 'Answered', 'Blocked', 'Abandoned', 'Outbound_Calls', 'SL', 'Answer_Pct', 'Block_Pct', 'Abandon_Pct', 'ASA_s', 'Max_Wait_s', 'Inbound_Occ', 'Total_Occ', 'Target_Met'];
     var rows = sim.repResults.map(function (r) {
-      return [r.rep + 1, r.offered, r.answered, r.abandoned, r.outboundCalls, r.sl != null ? r.sl.toFixed(4) : '', r.answerPct != null ? r.answerPct.toFixed(4) : '', r.abandonPct != null ? r.abandonPct.toFixed(4) : '', r.asa != null ? r.asa.toFixed(2) : '', r.maxWait.toFixed(2), r.inboundOccupancy != null ? r.inboundOccupancy.toFixed(4) : '', r.totalOccupancy != null ? r.totalOccupancy.toFixed(4) : '', r.targetMet ? 'MET' : 'MISS'];
+      return [r.rep + 1, r.offered, r.answered, r.blocked || 0, r.abandoned, r.outboundCalls, r.sl != null ? r.sl.toFixed(4) : '', r.answerPct != null ? r.answerPct.toFixed(4) : '', r.blockPct != null ? r.blockPct.toFixed(4) : '', r.abandonPct != null ? r.abandonPct.toFixed(4) : '', r.asa != null ? r.asa.toFixed(2) : '', r.maxWait.toFixed(2), r.inboundOccupancy != null ? r.inboundOccupancy.toFixed(4) : '', r.totalOccupancy != null ? r.totalOccupancy.toFixed(4) : '', r.targetMet ? 'MET' : 'MISS'];
     });
     downloadText('queuelab-simulation.csv', DT.toCsv(headers, rows), 'text/csv;charset=utf-8');
   }
   function exportRosterCSV(roster) {
+    if (!roster || roster.hcBlocked) { showNotice('Export blocked: resolve DAILY_POOL HC ambiguity first.', 'err'); return; }
     var headers = ['Agent_ID', 'Date', 'Shift_Start', 'Shift_End', 'Breaks'];
     var rows = [];
     roster.agentPool.forEach(function (ag) {
@@ -8230,6 +9119,182 @@
     var v1AsaClamp = vba1ASA(5, 60, 300); // 60 calls/hr = 30/30m, a = 5, agents = 5 (rho = 1)
     var appOverload = K.evalErlangC(5, 30, 300, 20, 5, 1800, 'A');
     push('VBA 12', 'VBA1.ASA clamps rho>=1 to 0.99 vs kernel UNSTABLE/null ASA', 'VBA finite, App=UNSTABLE', 'VBA=' + v1AsaClamp + 's, App=' + appOverload.status, 'exact', isFinite(v1AsaClamp) && appOverload.status === 'UNSTABLE' && appOverload.asa === null);
+
+    // Independent mathematical audit regressions
+    var auNoMin = K.requiredStaffing({ model: 'ERLANG_C', slDef: 'A', calls: 48, aht: 300, intervalSec: 1800, targetSL: 0.80, targetSLSec: 20, targetASA: 20, targetMode: 'SLA_ASA', minStaffEnabled: true, minStaff: 20 });
+    push('AUDIT 01', 'reqAgentsWithoutMin solved independently (min=20, true=12)', '20 / 12', auNoMin.reqAgents + ' / ' + auNoMin.reqAgentsWithoutMin, 'exact', auNoMin.reqAgents === 20 && auNoMin.reqAgentsWithoutMin === 12);
+
+    var auFracSL = K.requiredStaffing({ model: 'ERLANG_C', slDef: 'A', calls: 48, aht: 300, intervalSec: 1800, targetSL: 0.80, targetSLSec: 20, targetASA: 20, targetMode: 'SLA_ASA' });
+    push('AUDIT 02', 'reqFractional uses max across all binding constraints (SL+ASA)', '11.3210', f(auFracSL.reqFractional, 4), '0.001', near(auFracSL.reqFractional, 11.320952, 1e-3));
+
+    var auFracOB = K.requiredStaffing({ model: 'ERLANG_C', slDef: 'A', calls: 48, aht: 300, intervalSec: 1800, outboundErlangs: 2, targetSL: 0.50, targetSLSec: 20, targetASA: 60, targetMode: 'SLA_ASA', occCapEnabled: true, occCap: 0.70 });
+    push('AUDIT 03', 'reqFractional OB occupancy uses totalOcc (carried+OB)/(c+OB)', '12.3000', f(auFracOB.reqFractional, 4), '0.001', near(auFracOB.reqFractional, 12.3, 1e-3));
+
+    var auIv = [{ intervalIdx: 0, startSec: 0, calls: 48, aht: 300, maxPatience: 10, avgPatience: 5, scheduledHC: 5 }];
+    var auDay = { date: '2026-01-05', openSec: 0, closeSec: 1800, intervals: auIv, agents: [{ id: 'A1', startSec: 0, endSec: 1800, breaks: [] }, { id: 'A2', startSec: 0, endSec: 1800, breaks: [] }, { id: 'A3', startSec: 0, endSec: 1800, breaks: [] }, { id: 'A4', startSec: 0, endSec: 1800, breaks: [] }, { id: 'A5', startSec: 0, endSec: 1800, breaks: [] }] };
+    var auArrC = D.generateArrivalStream(auIv, 777, 0, 1800, { model: 'ERLANG_C', intervalSec: 1800 });
+    var auSimC = D.simulateDay(auDay, { model: 'ERLANG_C', intervalSec: 1800, drainSec: 0, targetSLSec: 20, slDef: 'A' }, auArrC, [], false, false);
+    var auArrB = D.generateArrivalStream(auIv, 777, 0, 1800, { model: 'ERLANG_B', intervalSec: 1800 });
+    var auSimB = D.simulateDay(auDay, { model: 'ERLANG_B', intervalSec: 1800, drainSec: 0, targetSLSec: 20, slDef: 'A' }, auArrB, [], false, false);
+    var auArrA = D.generateArrivalStream([{ intervalIdx: 0, startSec: 0, calls: 200, aht: 300, maxPatience: 180, avgPatience: 60 }], 777, 0, 1800, { model: 'ERLANG_A', intervalSec: 1800 });
+    var auMeanA = auArrA.reduce(function (s, c) { return s + c.patience; }, 0) / Math.max(1, auArrA.length);
+    var auVarA = auArrA.some(function (c) { return Math.abs(c.patience - 180) > 5; });
+    push('AUDIT 04', 'DES respects model patience (C=Inf, B=0, A=exp)', 'C abn=0 & Q>0, B maxW=0, A exp', 'C abn=' + auSimC.abandoned + ' Q=' + auSimC.inQueueEnd + ', B maxW=' + f(auSimB.maxWait, 2) + ', A mean=' + f(auMeanA, 1), 'exact', auSimC.abandoned === 0 && auSimC.inQueueEnd > 0 && auSimB.maxWait === 0 && auVarA && auMeanA > 20 && auMeanA < 120);
+
+    var auModeSL = K.requiredStaffing({ model: 'ERLANG_C', slDef: 'A', calls: 48, aht: 300, intervalSec: 1800, targetMode: 'SLA', targetSL: 0.80, targetSLSec: 20, targetASA: 1 });
+    var auModeASA = K.requiredStaffing({ model: 'ERLANG_C', slDef: 'A', calls: 48, aht: 300, intervalSec: 1800, targetMode: 'ASA', targetSL: 0.99, targetSLSec: 20, targetASA: 20 });
+    push('AUDIT 05', 'targetMode SLA and ASA evaluated independently', 'SL-only=12 (SL), ASA-only=12 (ASA)', 'SL-only=' + auModeSL.reqAgents + '(' + auModeSL.bindingConstraints.join(',') + '), ASA-only=' + auModeASA.reqAgents + '(' + auModeASA.bindingConstraints.join(',') + ')', 'exact', auModeSL.reqAgents === 12 && auModeSL.bindingConstraints.indexOf('ASA') === -1 && auModeASA.reqAgents === 12 && auModeASA.bindingConstraints.indexOf('SL') === -1);
+
+    // AUDIT 06: Model-dependent patience CSV import & revalidation (F2)
+    var f2CsvNoPat = 'Date,Interval Start,Volume,AHT\n2026-10-05,08:00,20,240';
+    var f2P = DT.parseCSV(f2CsvNoPat);
+    var f2M = DT.autoMapColumns(f2P.headers);
+    var f2C = DT.ingestMappedData(f2P, f2M, 'ISO', 1800, true, { model: 'ERLANG_C' });
+    var f2B = DT.ingestMappedData(f2P, f2M, 'ISO', 1800, true, { model: 'ERLANG_B' });
+    var f2A = DT.ingestMappedData(f2P, f2M, 'ISO', 1800, true, { model: 'ERLANG_A' });
+    var f2AM = DT.ingestMappedData(f2P, f2M, 'ISO', 1800, true, { model: 'ERLANG_AMAX' });
+    var f2RevalOk = DT.validateDayInputsForModel(f2C.dayInputs, 'ERLANG_C').ok;
+    var f2RevalA = DT.validateDayInputsForModel(f2C.dayInputs, 'ERLANG_A').ok;
+    var f2NoFake = f2C.dayInputs[0].intervals[0].maxPatience === null && f2C.dayInputs[0].intervals[0].avgPatience === null;
+    push('AUDIT 06', 'Model-dependent patience import (C/B optional, A avg, A-Max max)', 'C=ok, B=ok, A=err, AMAX=err, no fake', 'C=' + f2C.ok + ', B=' + f2B.ok + ', A=' + f2A.ok + ', AMAX=' + f2AM.ok + ', noFake=' + f2NoFake + ', revalC=' + f2RevalOk + ', revalA=' + f2RevalA, 'exact', f2C.ok && f2B.ok && !f2A.ok && !f2AM.ok && f2NoFake && f2RevalOk && !f2RevalA);
+
+    // AUDIT 07: Erlang B BLOCKED classification (zero queue, zero abandonment, zero short abandon)
+    var bLogDay = D.simulateDay(auDay, { model: 'ERLANG_B', intervalSec: 1800, drainSec: 0, targetSLSec: 20, slDef: 'A' }, auArrB, [], false, true);
+    var bShortAbnRows = (bLogDay.callLog || []).filter(function (c) { return c.status === 'Short Abn' || c.status === 'Abandoned'; }).length;
+    var bBlkRows = (bLogDay.callLog || []).filter(function (c) { return c.status === 'Blocked'; }).length;
+    var bConserv = bLogDay.offered === bLogDay.answered + bLogDay.blocked && bLogDay.abandoned === 0 && bLogDay.shortAbandons === 0 && bLogDay.maxQueueLen === 0 && bLogDay.maxWait === 0;
+    push('AUDIT 07', 'Erlang B classifies rejections as BLOCKED (no abn/short abn/queue)', 'cons=true, blk>0, abnRows=0', 'cons=' + bConserv + ', blk=' + bLogDay.blocked + '/' + bBlkRows + ', abnRows=' + bShortAbnRows + ', maxQ=' + bLogDay.maxQueueLen, 'exact', bConserv && bLogDay.blocked > 0 && bBlkRows === bLogDay.blocked && bShortAbnRows === 0);
+
+    // AUDIT 08: Offered vs realized occupancy (A=8 at c=8,7,12,0)
+    var occC8 = K.evalErlangC(8, 48, 300, 20, 5, 1800, 'A');
+    var occC7 = K.evalErlangC(7, 48, 300, 20, 5, 1800, 'A');
+    var occC12 = K.evalErlangC(12, 48, 300, 20, 5, 1800, 'A');
+    var occC0 = K.evalErlangC(0, 48, 300, 20, 5, 1800, 'A');
+    var occOk = near(occC8.offeredOccupancy, 1.0, 1e-9) && occC8.realizedOccupancy === null &&
+      near(occC7.offeredOccupancy, 8 / 7, 1e-9) && occC7.realizedOccupancy === null && occC7.status === 'UNSTABLE' &&
+      near(occC12.offeredOccupancy, 8 / 12, 1e-9) && near(occC12.realizedOccupancy, 8 / 12, 1e-9) &&
+      occC0.offeredOccupancy === null && occC0.realizedOccupancy === null;
+    push('AUDIT 08', 'Offered (A/c) vs realized occupancy (null when unstable)', '8/7=1.1429, C<=A null, c=0 null', 'c7 off=' + f(occC7.offeredOccupancy, 4) + ' real=' + occC7.realizedOccupancy + ', c12=' + f(occC12.realizedOccupancy, 4) + ', c0=' + occC0.offeredOccupancy, 'exact', occOk);
+
+    // AUDIT 09: Explicit hcMode (DAILY_POOL ambiguity vs INTERVAL)
+    var hcMixedCsv = 'Date,Interval Start,Volume,AHT,HC\n2026-10-05,08:00,20,240,10\n2026-10-05,08:30,20,240,15';
+    var hcP = DT.parseCSV(hcMixedCsv);
+    var hcM = DT.autoMapColumns(hcP.headers);
+    var hcIngPool = DT.ingestMappedData(hcP, hcM, 'ISO', 1800, true, { model: 'ERLANG_C', hcMode: 'DAILY_POOL' });
+    var hcPlanPool = SC.buildPlan(hcIngPool.dayInputs, { model: 'ERLANG_C', hcMode: 'DAILY_POOL', intervalSec: 1800, shrinkage: 0.1, absenteeism: 0, adherence: 1, targetSL: 0.8, targetSLSec: 20, targetASA: 20, targetMode: 'SLA_ASA', slDef: 'A', shortAbandonSec: 5, productiveHours: 7.5, breaks: [], weeklyOffDays: 0 });
+    var hcPlanIv = SC.buildPlan(hcIngPool.dayInputs, { model: 'ERLANG_C', hcMode: 'INTERVAL', intervalSec: 1800, shrinkage: 0.1, absenteeism: 0, adherence: 1, targetSL: 0.8, targetSLSec: 20, targetASA: 20, targetMode: 'SLA_ASA', slDef: 'A', shortAbandonSec: 5, productiveHours: 7.5, breaks: [], weeklyOffDays: 0 });
+    var hcOk = hcPlanPool.evalRes.days[0].hcAmbiguous === true && hcPlanPool.roster.hcAmbiguousDays.length === 1 &&
+      hcPlanIv.evalRes.days[0].hcAmbiguous === false &&
+      hcPlanIv.evalRes.days[0].intervals[0].scheduledIntervalHC === 10 &&
+      hcPlanIv.evalRes.days[0].intervals[1].scheduledIntervalHC === 15;
+    push('AUDIT 09', 'hcMode flags DAILY_POOL ambiguity and honors INTERVAL HC', 'amb=true / iv=[10,15]', 'amb=' + hcPlanPool.evalRes.days[0].hcAmbiguous + ' / iv=[' + hcPlanIv.evalRes.days[0].intervals[0].scheduledIntervalHC + ',' + hcPlanIv.evalRes.days[0].intervals[1].scheduledIntervalHC + ']', 'exact', hcOk);
+
+    // AUDIT 10: Export formats (CSV neutralization, SpreadsheetML XLS, OOXML XLSX ZIP signatures)
+    var csvOut = DT.toCsv(['Name', 'Val'], [['=1+1', 42]]);
+    var xlsOut = DT.toExcelXML('Audit', ['Name', 'Val'], [['=1+1', 42]]);
+    var xlsxBytes = DT.toXlsxBytes('Audit', ['Name', 'Val'], [['=1+1', 42]]);
+    var dv = new DataView(xlsxBytes.buffer, xlsxBytes.byteOffset, xlsxBytes.byteLength);
+    var hasLfh = dv.getUint32(0, true) === 0x04034B50;
+    var hasEocd = dv.getUint32(xlsxBytes.length - 22, true) === 0x06054B50;
+    var expOk = csvOut.indexOf("'=1+1") >= 0 && xlsOut.indexOf('<Workbook') >= 0 && hasLfh && hasEocd && xlsxBytes.length > 500;
+    push('AUDIT 10', 'CSV neutralization, XLS XML, and OOXML XLSX ZIP signatures', 'csv/xls/xlsx valid', 'len=' + xlsxBytes.length + ', lfh=' + hasLfh + ', eocd=' + hasEocd, 'exact', expOk);
+
+    // AUDIT 11: Deterministic 2026-10-05 Agent Queue timeline (raw sample CSV)
+    var smpP = DT.parseCSV(DT.generateSampleCSV());
+    var smpM = DT.autoMapColumns(smpP.headers);
+    var smpIng = DT.ingestMappedData(smpP, smpM, 'ISO', 1800, true, { model: 'ERLANG_AMAX', hcMode: 'DAILY_POOL' });
+    var smpPlan = SC.buildPlan(smpIng.dayInputs, { model: 'ERLANG_AMAX', hcMode: 'DAILY_POOL', intervalSec: 1800, slDef: 'A', targetMode: 'SLA_ASA', targetSL: 0.8, targetSLSec: 20, targetASA: 20, targetAnswer: 0.9, shortAbandonSec: 5, shrinkage: 0.12, absenteeism: 0.05, adherence: 0.92, defaultMaxPatience: 180, productiveHours: 7.5, breaks: [{ name: 'Break 1', min: 15 }, { name: 'Lunch', min: 30 }, { name: 'Break 2', min: 15 }], weeklyOffDays: 2, businessDays: [true, true, true, true, true, true, true] });
+    var smpSim = D.runSimulation(smpPlan.evalRes.days, { model: 'ERLANG_AMAX', intervalSec: 1800, slDef: 'A', targetSL: 0.8, targetSLSec: 20, targetASA: 20, targetAnswer: 0.9, shortAbandonSec: 5, replications: 1, seed: 202601, distribution: 'exponential', drainSec: 3600 });
+    var tl = smpSim.callLogs['2026-10-05'] ? smpSim.callLogs['2026-10-05'].agentTimeline : [];
+    push('AUDIT 11', 'Deterministic 2026-10-05 Agent Queue timeline count (raw sample)', '3010 rows', tl.length + ' rows', 'exact', tl.length === 3010);
+
+    // AUDIT 12: DAILY_POOL ambiguity BLOCKS roster calculation until resolved
+    var ambOk = hcPlanPool.hcBlocked === true && hcPlanPool.roster.hcBlocked === true && hcPlanPool.roster.valid === false &&
+      hcPlanPool.roster.days[0].hcBlocked === true && hcPlanPool.roster.days[0].agents.length === 0 &&
+      hcPlanPool.evalRes.days[0].dailySchedHC === 0 && hcPlanPool.evalRes.days[0].poolHC === 0 &&
+      hcPlanPool.evalRes.hcBlocked === true;
+    var resolvedDays = JSON.parse(JSON.stringify(hcIngPool.dayInputs));
+    resolvedDays[0].override = { hc: 15 };
+    var hcResolved = SC.buildPlan(resolvedDays, { model: 'ERLANG_C', hcMode: 'DAILY_POOL', intervalSec: 1800, shrinkage: 0.1, absenteeism: 0, adherence: 1, targetSL: 0.8, targetSLSec: 20, targetASA: 20, targetMode: 'SLA_ASA', slDef: 'A', shortAbandonSec: 5, productiveHours: 7.5, breaks: [], weeklyOffDays: 0 });
+    var resOk = hcResolved.hcBlocked === false && hcResolved.roster.valid === true && hcResolved.evalRes.days[0].dayHC === 15;
+    push('AUDIT 12', 'DAILY_POOL ambiguity blocks roster & exports until resolved', 'blocked=true, resolved=true', 'blocked=' + ambOk + ', resolved=' + resOk, 'exact', ambOk && resOk);
+
+    // AUDIT 13: INTERVAL HC mode accepts changing interval HC cleanly
+    var hcIv3Csv = 'Date,Interval Start,Volume,AHT,HC\n2026-10-05,08:00,20,240,10\n2026-10-05,08:30,30,240,15\n2026-10-05,09:00,40,240,22';
+    var hc3P = DT.parseCSV(hcIv3Csv);
+    var hc3M = DT.autoMapColumns(hc3P.headers);
+    var hc3Ing = DT.ingestMappedData(hc3P, hc3M, 'ISO', 1800, true, { model: 'ERLANG_C', hcMode: 'INTERVAL' });
+    var hc3Plan = SC.buildPlan(hc3Ing.dayInputs, { model: 'ERLANG_C', hcMode: 'INTERVAL', intervalSec: 1800, shrinkage: 0.1, absenteeism: 0, adherence: 1, targetSL: 0.8, targetSLSec: 20, targetASA: 20, targetMode: 'SLA_ASA', slDef: 'A', shortAbandonSec: 5, productiveHours: 7.5, breaks: [], weeklyOffDays: 0 });
+    var ivHcs = hc3Plan.evalRes.days[0].intervals.map(function (iv) { return iv.scheduledIntervalHC; }).join(',');
+    push('AUDIT 13', 'INTERVAL HC mode accepts changing interval HC without ambiguity error', 'blocked=false, [10,15,22]', 'blocked=' + hc3Plan.hcBlocked + ', [' + ivHcs + ']', 'exact', !hc3Plan.hcBlocked && hc3Plan.roster.hcAmbiguousDays.length === 0 && ivHcs === '10,15,22');
+
+    // AUDIT 14: Realized occupancy integrity (normal, zero, full, unstable C, double-counted, FP tolerance)
+    var oNorm = D.evaluateRawRealizedOccupancy(900, 1800, { scope: 'test' });
+    var oZero0 = D.evaluateRawRealizedOccupancy(0, 0, { scope: 'test' });
+    var oZeroPos = D.evaluateRawRealizedOccupancy(10, 0, { scope: 'test', agentId: 'A001' });
+    var oFull = D.evaluateRawRealizedOccupancy(1800, 1800, { scope: 'test' });
+    var oFpOk = D.evaluateRawRealizedOccupancy(1800 + 1e-9, 1800, { scope: 'test' });
+    var oFpBad = D.evaluateRawRealizedOccupancy(1800 + 0.1, 1800, { scope: 'test', agentId: 'A002' });
+    var dblSim = D.simulateDay(auDay, { model: 'ERLANG_C', intervalSec: 1800, drainSec: 0, targetSLSec: 20, slDef: 'A', _debugDoubleCountBusy: true }, auArrC, [], false, true);
+    var dblDiag = dblSim.integrityDiagnostics && dblSim.integrityDiagnostics[0];
+    var o14Ok = near(oNorm.occupancy, 0.5, 1e-9) && oNorm.valid &&
+      oZero0.occupancy === null && oZero0.valid &&
+      oZeroPos.integrityError && !oZeroPos.valid &&
+      near(oFull.occupancy, 1.0, 1e-9) && oFull.valid &&
+      oFpOk.valid && oFpOk.occupancy === 1 && oFpOk.rawOccupancy > 1 && oFpOk.withinToleranceExcess &&
+      oFpBad.integrityError && !oFpBad.valid && oFpBad.occupancy > 1 &&
+      dblSim.integrityError === true && dblSim.rawRealizedOccupancy > 1 && dblSim.realizedOccupancy > 1 && !dblSim.targetMet &&
+      Boolean(dblDiag && dblDiag.agentId && dblDiag.numeratorSec > dblDiag.denominatorSec);
+    push('AUDIT 14', 'Realized occupancy validates raw ratios & flags double-counting (no silent 100% clamp)', 'all 6 sub-cases', 'norm=' + f(oNorm.occupancy, 2) + ', fpOk=' + oFpOk.valid + ', dblErr=' + dblSim.integrityError + ' (' + f(dblSim.rawRealizedOccupancy, 2) + ')', 'exact', o14Ok);
+
+    // AUDIT 15: Agent Queue 82-row difference exact reconciliation (raw OB=100 vs OB=40 on 2026-10-05)
+    var recDays = JSON.parse(JSON.stringify(smpPlan.evalRes.days));
+    for (var ri15 = 0; ri15 < recDays[0].intervals.length; ri15++) {
+      recDays[0].intervals[ri15].outboundVolume = (ri15 >= 10 && ri15 <= 20) ? 4 : 0;
+    }
+    var smpSim40 = D.runSimulation(recDays, { model: 'ERLANG_AMAX', intervalSec: 1800, slDef: 'A', targetSL: 0.8, targetSLSec: 20, targetASA: 20, targetAnswer: 0.9, shortAbandonSec: 5, replications: 1, seed: 202601, distribution: 'exponential', drainSec: 3600 });
+    function countStates(arr) {
+      var c = {};
+      for (var ii = 0; ii < arr.length; ii++) c[arr[ii].state] = (c[arr[ii].state] || 0) + 1;
+      return c;
+    }
+    function internalConsOk(simObj) {
+      var lg = simObj.callLogs['2026-10-05'];
+      if (!lg) return false;
+      var dm = {};
+      lg.agentTimeline.forEach(function (ev) { dm[ev.agentId] = (dm[ev.agentId] || 0) + (ev.toSec - ev.fromSec); });
+      return lg.agents.length === 28 && lg.agents.every(function (ag) { return Math.abs((dm[ag.id] || 0) - ag.loggedSec) < 1e-6; });
+    }
+    var tl40 = smpSim40.callLogs['2026-10-05'] ? smpSim40.callLogs['2026-10-05'].agentTimeline : [];
+    var c100 = countStates(tl), c40 = countStates(tl40);
+    var obDiff = (c100['Busy (OB)'] || 0) - (c40['Busy (OB)'] || 0);
+    var inDiff = (c100['Busy (IN)'] || 0) - (c40['Busy (IN)'] || 0);
+    var avDiff = (c100['Available'] || 0) - (c40['Available'] || 0);
+    var opDiff = (c100['Off-Phone'] || 0) - (c40['Off-Phone'] || 0);
+    var cons15Ok = internalConsOk(smpSim) && internalConsOk(smpSim40);
+    var rec15Ok = tl.length === 3010 && tl40.length === 2928 && (tl.length - tl40.length) === 82 &&
+      obDiff === 60 && inDiff === -5 && avDiff === 20 && opDiff === 7 && cons15Ok &&
+      smpSim.callLogs['2026-10-05'].metrics.outboundOffered === 100 && smpSim40.callLogs['2026-10-05'].metrics.outboundOffered === 40;
+    push('AUDIT 15', 'Agent Queue 82-row difference reconciles exactly (OB=100->3010 vs OB=40->2928)', '3010-2928=82 (OB:60 IN:-5 Av:20 Off:7, cons=true)', tl.length + '-' + tl40.length + '=' + (tl.length - tl40.length) + ' (OB:' + obDiff + ' IN:' + inDiff + ' Av:' + avDiff + ' Off:' + opDiff + ', cons=' + cons15Ok + ')', 'exact', rec15Ok);
+
+    // AUDIT 16: OOXML XLSX binary integrity, cell types, special chars & formula protection
+    var xHdrs = ['Date', 'Num', 'Special&<Text', 'Formula'];
+    var xRows = [['2026-10-05', 42.5, 'A & B < "C"', '=1+1'], ['', 0, null, '+cmd']];
+    var xB = DT.toXlsxBytes('Sheet/1', xHdrs, xRows);
+    var xTxt = '';
+    for (var xb = 0; xb < xB.length; xb++) xTxt += String.fromCharCode(xB[xb]);
+    var x16Ok = xB[0] === 0x50 && xB[1] === 0x4B &&
+      xTxt.indexOf('[Content_Types].xml') >= 0 &&
+      xTxt.indexOf('_rels/.rels') >= 0 &&
+      xTxt.indexOf('xl/workbook.xml') >= 0 &&
+      xTxt.indexOf('xl/_rels/workbook.xml.rels') >= 0 &&
+      xTxt.indexOf('xl/styles.xml') >= 0 &&
+      xTxt.indexOf('xl/worksheets/sheet1.xml') >= 0 &&
+      xTxt.indexOf('<c r="B2"><v>42.5</v></c>') >= 0 &&
+      xTxt.indexOf('&apos;=1+1') >= 0 &&
+      xTxt.indexOf('&apos;+cmd') >= 0 &&
+      xTxt.indexOf('A &amp; B &lt; &quot;C&quot;') >= 0;
+    push('AUDIT 16', 'OOXML XLSX has 6 parts, numeric/inlineStr types, escaping & formula safety', '6 parts + valid XML/types', 'bytes=' + xB.length + ', valid=' + x16Ok, 'exact', x16Ok);
 
     return out;
   }
