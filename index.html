@@ -3482,6 +3482,11 @@
     for (var mi = 0; mi < startList.length; mi++) moveOrder.push(mi);
     moveOrder.sort(function (a, b) { return (lockedPref[a] ? 1 : 0) - (lockedPref[b] ? 1 : 0) || a - b; });
 
+    var prefDeltaSum = new Array(nIv + 1);
+    var prefDeltaCnt = new Array(nIv + 1);
+    prefDeltaSum[0] = 0;
+    prefDeltaCnt[0] = 0;
+
     var maxPasses = 4;
     for (var pass = 0; pass < maxPasses; pass++) {
       var improved = false;
@@ -3492,16 +3497,29 @@
         var oldSi = startList[ai];
         var oldB = boundsCache[oldSi];
         for (var k1 = oldB.sIdx; k1 <= oldB.eIdx; k1++) covArr[k1] -= 1;
+
+        var baseSum = 0, baseCnt = 0;
+        for (var pi = 0; pi < nIv; pi++) {
+          var reqP = reqCurve[pi] || 0;
+          var d0 = Math.max(0, reqP - covArr[pi]);
+          var c0 = d0 > 1e-6 ? 1 : 0;
+          var d1 = Math.max(0, reqP - (covArr[pi] + 1));
+          var c1 = d1 > 1e-6 ? 1 : 0;
+          baseSum += d0;
+          baseCnt += c0;
+          prefDeltaSum[pi + 1] = prefDeltaSum[pi] + (d1 - d0);
+          prefDeltaCnt[pi + 1] = prefDeltaCnt[pi] + (c1 - c0);
+        }
+
         var bestNew = oldSi, bestDef = cur.sumDef, bestCnt = cur.cntDef;
         for (var nSi = 0; nSi < starts.length; nSi++) {
           if (nSi === oldSi) continue;
           var newB = boundsCache[nSi];
-          for (var k2 = newB.sIdx; k2 <= newB.eIdx; k2++) covArr[k2] += 1;
-          var t = deficitTuple(covArr);
-          if (t.sumDef < bestDef - 1e-6 || (Math.abs(t.sumDef - bestDef) <= 1e-6 && t.cntDef < bestCnt)) {
-            bestDef = t.sumDef; bestCnt = t.cntDef; bestNew = nSi;
+          var tSum = baseSum + (prefDeltaSum[newB.eIdx + 1] - prefDeltaSum[newB.sIdx]);
+          var tCnt = baseCnt + (prefDeltaCnt[newB.eIdx + 1] - prefDeltaCnt[newB.sIdx]);
+          if (tSum < bestDef - 1e-6 || (Math.abs(tSum - bestDef) <= 1e-6 && tCnt < bestCnt)) {
+            bestDef = tSum; bestCnt = tCnt; bestNew = nSi;
           }
-          for (var k3 = newB.sIdx; k3 <= newB.eIdx; k3++) covArr[k3] -= 1;
         }
         var chosenB = boundsCache[bestNew];
         for (var k4 = chosenB.sIdx; k4 <= chosenB.eIdx; k4++) covArr[k4] += 1;
@@ -3519,7 +3537,7 @@
   }
 
   /* Helper: evaluate feasibility (breaks removed) for count shifts on a day */
-  function buildDaySchedule(count, reqCurve, starts, effShiftDur, openSec, ivSec, nIv, rules, pert, pRng, breakShuffle) {
+  function buildDaySchedule(count, reqCurve, starts, effShiftDur, openSec, ivSec, nIv, rules, pert, pRng, breakShuffle, checkGrossFirst) {
     var startTimes = optimizeShiftStarts(count, reqCurve, starts, effShiftDur, openSec, ivSec, nIv, rules, pert, pRng);
     var agents = startTimes.map(function (st, idx) {
       var en = st + effShiftDur;
@@ -3531,6 +3549,13 @@
       var sI = Math.max(0, Math.floor((agents[ai].startSec - openSec) / ivSec));
       var eI = Math.min(nIv - 1, Math.floor((agents[ai].endSec - 1e-6 - openSec) / ivSec));
       for (var k = sI; k <= eI; k++) covArr[k] += 1;
+    }
+    if (checkGrossFirst) {
+      for (var gf = 0; gf < nIv; gf++) {
+        if ((reqCurve[gf] || 0) - covArr[gf] > 0.05) {
+          return { startTimes: startTimes, agents: agents, cov: { scheduledHC: covArr, breakAgents: new Array(nIv).fill(0) }, shortfallIv: 1, maxDef: (reqCurve[gf] || 0) - covArr[gf] };
+        }
+      }
     }
     var order = agents.slice();
     if (breakShuffle) order.sort(function () { return pRng() - 0.5; });
@@ -3570,7 +3595,7 @@
     if (maskedReq.every(function (q) { return q <= 0; })) return 0;
 
     function feasible(c) {
-      return buildDaySchedule(c, maskedReq, starts, effShiftDur, openSec, ivSec, nIv, rules, null, null, false).shortfallIv === 0;
+      return buildDaySchedule(c, maskedReq, starts, effShiftDur, openSec, ivSec, nIv, rules, null, null, false, true).shortfallIv === 0;
     }
     if (feasible(lb)) return lb;
     var lo = lb, hi = Math.max(lb + 2, Math.ceil(lb * 1.4) + 2);
@@ -3651,20 +3676,155 @@
     var ivSec = settings.intervalSec > 0 ? settings.intervalSec : 1800;
     var nDays = dayModels.length;
     var offDays = Math.max(0, Math.min(6, Math.floor(settings.weeklyOffDays != null ? settings.weeklyOffDays : 2)));
+
+    function parseISODateUTC(s) {
+      var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || '').trim());
+      if (!m) return null;
+      var y = +m[1], mo = +m[2], d = +m[3];
+      var dt = new Date(Date.UTC(y, mo - 1, d));
+      if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+      return dt;
+    }
+    function fmtISODateUTC(dt) {
+      return dt.getUTCFullYear() + '-' + String(dt.getUTCMonth() + 1).padStart(2, '0') + '-' + String(dt.getUTCDate()).padStart(2, '0');
+    }
+    function addDaysISO(s, delta) {
+      var dt = parseISODateUTC(s);
+      if (!dt) return s;
+      dt.setUTCDate(dt.getUTCDate() + delta);
+      return fmtISODateUTC(dt);
+    }
+    function monDowISO(s) {
+      var dt = parseISODateUTC(s);
+      return dt ? ((dt.getUTCDay() + 6) % 7) : null; // 0=Mon..6=Sun
+    }
+    function isDowOpen(monIdx) {
+      if (!Array.isArray(settings.businessDays) || settings.businessDays.length !== 7) return true;
+      return Boolean(settings.businessDays[monIdx]);
+    }
+    function isDayOpen(dayIdx) {
+      var mDow = monDowISO(dayModels[dayIdx] && dayModels[dayIdx].date);
+      if (mDow === null) return true;
+      return isDowOpen(mDow);
+    }
+
     var openDaysCount = nDays;
     if (Array.isArray(settings.businessDays) && settings.businessDays.length === 7 && nDays > 0) {
       var openCnt = 0;
       for (var bd = 0; bd < nDays; bd++) {
-        var parts = String(dayModels[bd].date || '').split('-');
-        if (parts.length === 3) {
-          var dow = new Date(Date.UTC(+parts[0], +parts[1] - 1, +parts[2])).getUTCDay(); // 0=Sun..6=Sat
-          var monIdx = (dow + 6) % 7; // 0=Mon..6=Sun
-          if (settings.businessDays[monIdx]) openCnt++;
-        } else openCnt++;
+        if (isDayOpen(bd)) openCnt++;
       }
       if (openCnt > 0) openDaysCount = openCnt;
     }
-    var maxWorkDays = Math.max(1, Math.min(7 - offDays, openDaysCount));
+
+    var allDatesISO = nDays > 0 && dayModels.every(function (dm) { return parseISODateUTC(dm.date) !== null; });
+    var weekGroups = [];
+    if (nDays > 0 && allDatesISO) {
+      var dayIdxByDate = {};
+      for (var dMapI = 0; dMapI < nDays; dMapI++) {
+        dayIdxByDate[dayModels[dMapI].date] = dMapI;
+      }
+      var wgMap = {};
+      var wgOrder = [];
+      for (var dGrpI = 0; dGrpI < nDays; dGrpI++) {
+        var curDate = dayModels[dGrpI].date;
+        var wMon = addDaysISO(curDate, -monDowISO(curDate));
+        if (!wgMap[wMon]) {
+          var slots = [];
+          var firstUp = 7, lastUp = -1, upDays = [];
+          var openSlotCnt = 0;
+          for (var sk = 0; sk < 7; sk++) {
+            var sDate = addDaysISO(wMon, sk);
+            var uIdx = dayIdxByDate[sDate] != null ? dayIdxByDate[sDate] : -1;
+            var sOpen = isDowOpen(sk);
+            if (sOpen) openSlotCnt++;
+            if (uIdx >= 0) {
+              if (sk < firstUp) firstUp = sk;
+              if (sk > lastUp) lastUp = sk;
+              upDays.push(uIdx);
+            }
+            slots.push({
+              dowIdx: sk,
+              date: sDate,
+              uploadedIdx: uIdx,
+              open: sOpen,
+              isSimPre: false,
+              isSimPost: false,
+              isSimGap: false
+            });
+          }
+          var simPreCnt = 0, simPostCnt = 0, simGapCnt = 0;
+          for (var sk2 = 0; sk2 < 7; sk2++) {
+            if (slots[sk2].uploadedIdx < 0) {
+              if (sk2 < firstUp) { slots[sk2].isSimPre = true; simPreCnt++; }
+              else if (sk2 > lastUp) { slots[sk2].isSimPost = true; simPostCnt++; }
+              else { slots[sk2].isSimGap = true; simGapCnt++; }
+            }
+          }
+          if (openSlotCnt === 0) openSlotCnt = 7;
+          var wMaxCalc = Math.max(1, Math.min(7 - offDays, openSlotCnt));
+          var wObj = {
+            weekIdx: wgOrder.length,
+            weekLabel: 'W' + (wgOrder.length + 1),
+            weekStart: wMon,
+            weekEnd: addDaysISO(wMon, 6),
+            slots: slots,
+            uploadedDays: upDays,
+            openSlotCount: openSlotCnt,
+            simPreCount: simPreCnt,
+            simPostCount: simPostCnt,
+            simGapCount: simGapCnt,
+            hasPadding: (simPreCnt + simPostCnt + simGapCnt) > 0,
+            maxWorkDays: wMaxCalc
+          };
+          wgMap[wMon] = wObj;
+          wgOrder.push(wObj);
+        }
+      }
+      weekGroups = wgOrder;
+    } else if (nDays > 0) {
+      for (var wStart = 0; wStart < nDays; wStart += 7) {
+        var cDays = [], cSlots = [], openInC = 0;
+        for (var wd = wStart; wd < Math.min(nDays, wStart + 7); wd++) {
+          cDays.push(wd);
+          var cOpen = isDayOpen(wd);
+          if (cOpen) openInC++;
+          cSlots.push({
+            dowIdx: wd - wStart,
+            date: dayModels[wd].date,
+            uploadedIdx: wd,
+            open: cOpen,
+            isSimPre: false,
+            isSimPost: false,
+            isSimGap: false
+          });
+        }
+        if (openInC === 0) openInC = cDays.length;
+        weekGroups.push({
+          weekIdx: weekGroups.length,
+          weekLabel: 'W' + (weekGroups.length + 1),
+          weekStart: dayModels[wStart].date,
+          weekEnd: dayModels[cDays[cDays.length - 1]].date,
+          slots: cSlots,
+          uploadedDays: cDays,
+          openSlotCount: openInC,
+          simPreCount: 0,
+          simPostCount: 0,
+          simGapCount: 0,
+          hasPadding: false,
+          maxWorkDays: Math.max(1, Math.min(7 - offDays, openInC))
+        });
+      }
+    }
+
+    var anyPadding = weekGroups.some(function (wg) { return wg.hasPadding; });
+    var useLegacySingleWeek = allDatesISO ? (weekGroups.length === 1 && !anyPadding) : (weekGroups.length <= 1);
+    var weeklyMaxWorkDays = weekGroups.length > 0
+      ? weekGroups.reduce(function (m, w) { return Math.max(m, w.maxWorkDays); }, 0)
+      : Math.max(1, 7 - offDays);
+    var maxWorkDays = weekGroups.length > 0
+      ? weekGroups.reduce(function (s, w) { return s + Math.min(w.maxWorkDays, w.uploadedDays.length); }, 0)
+      : Math.max(1, Math.min(7 - offDays, openDaysCount));
     var prodHours = Math.max(1, Number(settings.productiveHours != null ? settings.productiveHours : 7.5));
     var rules;
     var totalBreakMin = 0;
@@ -3723,13 +3883,34 @@
       dayMeta.push({ dm: dm0, openSec: openSec0, closeSec: closeSec0, nIv: nIv0, effShiftDur: effShiftDur0, starts: starts0, reqCurve: reqCurve0, reqS: sStar });
     }
 
-    // Step 3: Required weekly HC = max(max S*(d), ceil(sum S*(d) / W)). HC plays NO part here.
-    var sumS = 0, maxS = 0;
-    for (var ds = 0; ds < nDays; ds++) {
-      sumS += dailyReqS[ds];
-      if (dailyReqS[ds] > maxS) maxS = dailyReqS[ds];
+    // Compute per-week average daily S* for simulated boundary slots (Mon-Sun)
+    for (var wgAvgI = 0; wgAvgI < weekGroups.length; wgAvgI++) {
+      var wgA = weekGroups[wgAvgI];
+      var openUpSum = 0, openUpCnt = 0, allUpSum = 0;
+      for (var ua = 0; ua < wgA.uploadedDays.length; ua++) {
+        var uDay = wgA.uploadedDays[ua];
+        allUpSum += dailyReqS[uDay];
+        if (isDayOpen(uDay)) { openUpSum += dailyReqS[uDay]; openUpCnt++; }
+      }
+      wgA.avgReqS = wgA.uploadedDays.length > 0
+        ? Math.round(openUpCnt > 0 ? (openUpSum / openUpCnt) : (allUpSum / wgA.uploadedDays.length))
+        : 0;
     }
-    var reqWeeklyHC = nDays > 0 ? Math.max(maxS, Math.ceil(sumS / Math.max(1, maxWorkDays))) : 0;
+
+    // Step 3: Required weekly HC = max across Mon-Sun weeks of max(max S*(d), ceil(sum S*(d) / W_week)). HC plays NO part here.
+    var reqWeeklyHC = 0;
+    for (var wk = 0; wk < weekGroups.length; wk++) {
+      var wChunk = weekGroups[wk];
+      var sumSW = 0, maxSW = 0;
+      for (var wsk = 0; wsk < wChunk.slots.length; wsk++) {
+        var slReq = wChunk.slots[wsk];
+        var sv = slReq.uploadedIdx >= 0 ? dailyReqS[slReq.uploadedIdx] : (slReq.open ? wChunk.avgReqS : 0);
+        sumSW += sv;
+        if (sv > maxSW) maxSW = sv;
+      }
+      var reqW = Math.max(maxSW, Math.ceil(sumSW / Math.max(1, wChunk.maxWorkDays)));
+      if (reqW > reqWeeklyHC) reqWeeklyHC = reqW;
+    }
 
     // Step 4: Determine supplied HC(d) and pool. Never create agents beyond supplied HC.
     var hcMode = settings.hcMode === 'INTERVAL' ? 'INTERVAL' : 'DAILY_POOL';
@@ -3784,7 +3965,7 @@
       });
     }
 
-    // Step 5: Allocate scheduled[d] agent-days one at a time respecting dayPoolHC[d] & W-day cap
+    // Step 5: Allocate scheduled[d] agent-days respecting dayPoolHC[d] & per-week Mon-Sun W-day cap
     var scheduled = new Array(nDays);
     var hasOffOv = new Array(nDays);
     var offOvCount = 0;
@@ -3798,176 +3979,478 @@
       }
     }
 
-    // Weekly agent-day budget strictly obeys per-agent W cap:
-    // Each agent j can only work days d where j < dayPoolHC[d], at most W days total.
     var totalBudget = 0;
-    for (var bi0 = 0; bi0 < rosterHC; bi0++) {
-      var eligibleDays = 0;
-      for (var bd0 = 0; bd0 < nDays; bd0++) {
-        if (bi0 < dayPoolHC[bd0]) eligibleDays++;
-      }
-      totalBudget += Math.min(maxWorkDays, eligibleDays);
-    }
-    var usedByOffOv = 0;
-    for (var uo = 0; uo < nDays; uo++) if (hasOffOv[uo]) usedByOffOv += scheduled[uo];
-    var remBudget = Math.max(0, totalBudget - usedByOffOv);
-
-    // Phase 5a: Hand out agent-days to days with largest unmet share (S*(d) - sched(d)) / S*(d)
-    while (remBudget > 0) {
-      var bestD = -1, bestShare = -1, bestRem = -1;
-      for (var d1 = 0; d1 < nDays; d1++) {
-        if (hasOffOv[d1]) continue;
-        if (scheduled[d1] >= dayPoolHC[d1]) continue;
-        var reqS1 = dailyReqS[d1];
-        if (reqS1 <= 0 || scheduled[d1] >= reqS1) continue;
-        var rem1 = reqS1 - scheduled[d1];
-        var share1 = rem1 / reqS1;
-        if (share1 > bestShare + 1e-12 || (Math.abs(share1 - bestShare) <= 1e-12 && rem1 > bestRem)) {
-          bestShare = share1; bestRem = rem1; bestD = d1;
-        }
-      }
-      if (bestD < 0) break;
-      // Enforce that baseline-pool days cannot draw from single-day spike agents
-      var baseSumIfAdd = 1;
-      if (dayPoolHC[bestD] <= baselineDayPool) {
-        for (var bs = 0; bs < nDays; bs++) {
-          if (dayPoolHC[bs] <= baselineDayPool) baseSumIfAdd += scheduled[bs];
-        }
-        var baseBudget = baselineDayPool * Math.min(maxWorkDays, nDays);
-        if (baseSumIfAdd > baseBudget && baselineDayPool < poolHC) {
-          // Stop allocating to baseline-pool days if baseline pool exhausted
-          var anyHigher = false;
-          for (var ah = 0; ah < nDays; ah++) {
-            if (!hasOffOv[ah] && dayPoolHC[ah] > baselineDayPool && scheduled[ah] < dayPoolHC[ah] && scheduled[ah] < dailyReqS[ah]) anyHigher = true;
-          }
-          if (!anyHigher) break;
-          // Pick eligible higher-pool day instead
-          bestD = -1; bestShare = -1; bestRem = -1;
-          for (var dh = 0; dh < nDays; dh++) {
-            if (hasOffOv[dh] || dayPoolHC[dh] <= baselineDayPool) continue;
-            if (scheduled[dh] >= dayPoolHC[dh] || dailyReqS[dh] <= 0 || scheduled[dh] >= dailyReqS[dh]) continue;
-            var remH = dailyReqS[dh] - scheduled[dh];
-            var shareH = remH / dailyReqS[dh];
-            if (shareH > bestShare + 1e-12 || (Math.abs(shareH - bestShare) <= 1e-12 && remH > bestRem)) {
-              bestShare = shareH; bestRem = remH; bestD = dh;
-            }
-          }
-          if (bestD < 0) break;
-        }
-      }
-      scheduled[bestD] += 1;
-      remBudget -= 1;
-    }
-
-    // Phase 5b: Every day met -> spread remaining agent-days in proportion to S*(d)
-    while (remBudget > 0) {
-      var bestD2 = -1, bestRatio = Infinity;
-      var anyPositiveS = dailyReqS.some(function (v) { return v > 0; });
-      for (var d2 = 0; d2 < nDays; d2++) {
-        if (hasOffOv[d2]) continue;
-        if (scheduled[d2] >= dayPoolHC[d2]) continue;
-        if (dayPoolHC[d2] <= baselineDayPool && baselineDayPool < poolHC) {
-          var bUsed = 1;
-          for (var bb2 = 0; bb2 < nDays; bb2++) if (dayPoolHC[bb2] <= baselineDayPool) bUsed += scheduled[bb2];
-          if (bUsed > baselineDayPool * Math.min(maxWorkDays, nDays)) continue;
-        }
-        var weight = anyPositiveS ? dailyReqS[d2] : 1;
-        if (weight <= 0) continue;
-        var ratio = scheduled[d2] / weight;
-        if (ratio < bestRatio - 1e-12) { bestRatio = ratio; bestD2 = d2; }
-      }
-      if (bestD2 < 0) break;
-      scheduled[bestD2] += 1;
-      remBudget -= 1;
-    }
-
-    // Check Step 7: detect total agent-days exceeding W per agent due to explicit offOverride
-    var totalScheduled = 0;
-    for (var ts = 0; ts < nDays; ts++) totalScheduled += scheduled[ts];
-    var extraAgentDays = Math.max(0, totalScheduled - totalBudget);
-    var workRuleViolated = extraAgentDays > 0;
-    if (workRuleViolated) {
-      warnings.push('Max work days (' + maxWorkDays + ') exceeded: ' + extraAgentDays + ' extra agent-days scheduled (allowed ' + totalBudget + ', scheduled ' + totalScheduled + ').');
-    }
-
-    // Assign exact dayWorking[d] lists honoring dayPoolHC[d], consecutiveOffDays option, and W-day limit
+    var extraAgentDays = 0;
+    var workRuleViolated = false;
     var dayWorking = new Array(nDays);
     var workCount = new Array(rosterHC);
     for (var wc = 0; wc < rosterHC; wc++) workCount[wc] = 0;
+    var weekSlotSchedules = []; // per weekGroup: array of 7 boolean/id working maps for compliance reporting
 
-    if (settings.consecutiveOffDays && nDays >= 7 && offDays > 0 && offDays < 7 && !workRuleViolated) {
-      // Consecutive off-day window assignment first, then reconcile exact scheduled[d]
-      var assignedMatrix = [];
-      for (var dInit = 0; dInit < nDays; dInit++) dayWorking[dInit] = [];
-      for (var aj = 0; aj < rosterHC; aj++) {
-        var bestStartOff = (aj + (pert.offRotate || 0)) % nDays;
-        var bestWaste = Infinity;
-        for (var os = 0; os < nDays; os++) {
-          var waste = 0;
-          for (var oo = 0; oo < offDays; oo++) {
-            var dd = (os + oo) % nDays;
-            var needHere = Math.max(0, scheduled[dd] - dayWorking[dd].length);
-            waste += needHere * 10 + dailyReqS[dd] * 0.01;
-          }
-          waste += ((os + aj + (pert.offRotate || 0)) % nDays) * 0.05;
-          if (waste < bestWaste) { bestWaste = waste; bestStartOff = os; }
+    if (useLegacySingleWeek && nDays > 0) {
+      // Exact complete single Mon-Sun week (7 uploaded days, zero padding): preserves legacy allocation bit-for-bit
+      for (var bi0 = 0; bi0 < rosterHC; bi0++) {
+        var eligibleDays = 0;
+        for (var bd0 = 0; bd0 < nDays; bd0++) {
+          if (bi0 < dayPoolHC[bd0]) eligibleDays++;
         }
-        var offMap = {};
-        for (var ok = 0; ok < offDays; ok++) offMap[(bestStartOff + ok) % nDays] = true;
-        assignedMatrix.push(offMap);
-        for (var dmI = 0; dmI < nDays; dmI++) {
-          if (!offMap[dmI] && aj < dayPoolHC[dmI]) {
-            dayWorking[dmI].push(agentPool[aj]);
-            workCount[aj]++;
-          }
-        }
+        totalBudget += Math.min(maxWorkDays, eligibleDays);
       }
-      // Trim or fill to match exact scheduled[d]
-      for (var dr = 0; dr < nDays; dr++) {
-        while (dayWorking[dr].length > scheduled[dr]) {
-          dayWorking[dr].sort(function (a, b) {
-            var ia = parseInt(a.id.slice(1), 10) - 1, ib = parseInt(b.id.slice(1), 10) - 1;
-            return workCount[ib] - workCount[ia] || ib - ia;
+      var usedByOffOv = 0;
+      for (var uo = 0; uo < nDays; uo++) if (hasOffOv[uo]) usedByOffOv += scheduled[uo];
+      var remBudget = Math.max(0, totalBudget - usedByOffOv);
+
+      // Phase 5a: Hand out agent-days to days with largest unmet share (S*(d) - sched(d)) / S*(d)
+      while (remBudget > 0) {
+        var bestD = -1, bestShare = -1, bestRem = -1;
+        for (var d1 = 0; d1 < nDays; d1++) {
+          if (hasOffOv[d1]) continue;
+          if (scheduled[d1] >= dayPoolHC[d1]) continue;
+          var reqS1 = dailyReqS[d1];
+          if (reqS1 <= 0 || scheduled[d1] >= reqS1) continue;
+          var rem1 = reqS1 - scheduled[d1];
+          var share1 = rem1 / reqS1;
+          if (share1 > bestShare + 1e-12 || (Math.abs(share1 - bestShare) <= 1e-12 && rem1 > bestRem)) {
+            bestShare = share1; bestRem = rem1; bestD = d1;
+          }
+        }
+        if (bestD < 0) break;
+        var baseSumIfAdd = 1;
+        if (dayPoolHC[bestD] <= baselineDayPool) {
+          for (var bs = 0; bs < nDays; bs++) {
+            if (dayPoolHC[bs] <= baselineDayPool) baseSumIfAdd += scheduled[bs];
+          }
+          var baseBudget = baselineDayPool * Math.min(maxWorkDays, nDays);
+          if (baseSumIfAdd > baseBudget && baselineDayPool < poolHC) {
+            var anyHigher = false;
+            for (var ah = 0; ah < nDays; ah++) {
+              if (!hasOffOv[ah] && dayPoolHC[ah] > baselineDayPool && scheduled[ah] < dayPoolHC[ah] && scheduled[ah] < dailyReqS[ah]) anyHigher = true;
+            }
+            if (!anyHigher) break;
+            bestD = -1; bestShare = -1; bestRem = -1;
+            for (var dh = 0; dh < nDays; dh++) {
+              if (hasOffOv[dh] || dayPoolHC[dh] <= baselineDayPool) continue;
+              if (scheduled[dh] >= dayPoolHC[dh] || dailyReqS[dh] <= 0 || scheduled[dh] >= dailyReqS[dh]) continue;
+              var remH = dailyReqS[dh] - scheduled[dh];
+              var shareH = remH / dailyReqS[dh];
+              if (shareH > bestShare + 1e-12 || (Math.abs(shareH - bestShare) <= 1e-12 && remH > bestRem)) {
+                bestShare = shareH; bestRem = remH; bestD = dh;
+              }
+            }
+            if (bestD < 0) break;
+          }
+        }
+        scheduled[bestD] += 1;
+        remBudget -= 1;
+      }
+
+      // Phase 5b: Every day met -> spread remaining agent-days in proportion to S*(d)
+      while (remBudget > 0) {
+        var bestD2 = -1, bestRatio = Infinity;
+        var anyPositiveS = dailyReqS.some(function (v) { return v > 0; });
+        for (var d2 = 0; d2 < nDays; d2++) {
+          if (hasOffOv[d2]) continue;
+          if (scheduled[d2] >= dayPoolHC[d2]) continue;
+          if (dayPoolHC[d2] <= baselineDayPool && baselineDayPool < poolHC) {
+            var bUsed = 1;
+            for (var bb2 = 0; bb2 < nDays; bb2++) if (dayPoolHC[bb2] <= baselineDayPool) bUsed += scheduled[bb2];
+            if (bUsed > baselineDayPool * Math.min(maxWorkDays, nDays)) continue;
+          }
+          var weight = anyPositiveS ? dailyReqS[d2] : 1;
+          if (weight <= 0) continue;
+          var ratio = scheduled[d2] / weight;
+          if (ratio < bestRatio - 1e-12) { bestRatio = ratio; bestD2 = d2; }
+        }
+        if (bestD2 < 0) break;
+        scheduled[bestD2] += 1;
+        remBudget -= 1;
+      }
+
+      var totalScheduled = 0;
+      for (var ts = 0; ts < nDays; ts++) totalScheduled += scheduled[ts];
+      extraAgentDays = Math.max(0, totalScheduled - totalBudget);
+      workRuleViolated = extraAgentDays > 0;
+      if (workRuleViolated) {
+        warnings.push('Max work days (' + maxWorkDays + ') exceeded: ' + extraAgentDays + ' extra agent-days scheduled (allowed ' + totalBudget + ', scheduled ' + totalScheduled + ').');
+      }
+
+      if (settings.consecutiveOffDays && nDays >= 7 && offDays > 0 && offDays < 7 && !workRuleViolated) {
+        for (var dInit = 0; dInit < nDays; dInit++) dayWorking[dInit] = [];
+        for (var aj = 0; aj < rosterHC; aj++) {
+          var bestStartOff = (aj + (pert.offRotate || 0)) % nDays;
+          var bestWaste = Infinity;
+          for (var os = 0; os < nDays; os++) {
+            var waste = 0;
+            for (var oo = 0; oo < offDays; oo++) {
+              var dd = (os + oo) % nDays;
+              var needHere = Math.max(0, scheduled[dd] - dayWorking[dd].length);
+              waste += needHere * 10 + dailyReqS[dd] * 0.01;
+            }
+            waste += ((os + aj + (pert.offRotate || 0)) % nDays) * 0.05;
+            if (waste < bestWaste) { bestWaste = waste; bestStartOff = os; }
+          }
+          var offMap = {};
+          for (var ok = 0; ok < offDays; ok++) offMap[(bestStartOff + ok) % nDays] = true;
+          for (var dmI = 0; dmI < nDays; dmI++) {
+            if (!offMap[dmI] && aj < dayPoolHC[dmI]) {
+              dayWorking[dmI].push(agentPool[aj]);
+              workCount[aj]++;
+            }
+          }
+        }
+        for (var dr = 0; dr < nDays; dr++) {
+          while (dayWorking[dr].length > scheduled[dr]) {
+            dayWorking[dr].sort(function (a, b) {
+              var ia = parseInt(a.id.slice(1), 10) - 1, ib = parseInt(b.id.slice(1), 10) - 1;
+              return workCount[ib] - workCount[ia] || ib - ia;
+            });
+            var remAg = dayWorking[dr].pop();
+            workCount[parseInt(remAg.id.slice(1), 10) - 1]--;
+          }
+          if (dayWorking[dr].length < scheduled[dr]) {
+            var inDay = {};
+            dayWorking[dr].forEach(function (a) { inDay[a.id] = true; });
+            var cands = [];
+            for (var ci2 = 0; ci2 < Math.min(rosterHC, dayPoolHC[dr]); ci2++) {
+              if (!inDay[agentPool[ci2].id]) cands.push(ci2);
+            }
+            cands.sort(function (a, b) { return workCount[a] - workCount[b] || a - b; });
+            for (var ck = 0; ck < cands.length && dayWorking[dr].length < scheduled[dr]; ck++) {
+              dayWorking[dr].push(agentPool[cands[ck]]);
+              workCount[cands[ck]]++;
+            }
+          }
+        }
+      } else {
+        var assignOrder = [];
+        for (var ao = 0; ao < nDays; ao++) assignOrder.push(ao);
+        assignOrder.sort(function (a, b) {
+          return dayPoolHC[a] - dayPoolHC[b] || dailyReqS[b] - dailyReqS[a] || a - b;
+        });
+        for (var oi = 0; oi < assignOrder.length; oi++) {
+          var dCur = assignOrder[oi];
+          var eligible = [];
+          for (var ei = 0; ei < Math.min(rosterHC, dayPoolHC[dCur]); ei++) eligible.push(ei);
+          eligible.sort(function (a, b) {
+            var wa = workCount[a], wb = workCount[b];
+            if (wa !== wb) return wa - wb;
+            return ((a + dCur + (pert.offRotate || 0)) % Math.max(1, rosterHC)) - ((b + dCur + (pert.offRotate || 0)) % Math.max(1, rosterHC));
           });
-          var remAg = dayWorking[dr].pop();
-          workCount[parseInt(remAg.id.slice(1), 10) - 1]--;
-        }
-        if (dayWorking[dr].length < scheduled[dr]) {
-          var inDay = {};
-          dayWorking[dr].forEach(function (a) { inDay[a.id] = true; });
-          var cands = [];
-          for (var ci2 = 0; ci2 < Math.min(rosterHC, dayPoolHC[dr]); ci2++) {
-            if (!inDay[agentPool[ci2].id]) cands.push(ci2);
-          }
-          cands.sort(function (a, b) { return workCount[a] - workCount[b] || a - b; });
-          for (var ck = 0; ck < cands.length && dayWorking[dr].length < scheduled[dr]; ck++) {
-            dayWorking[dr].push(agentPool[cands[ck]]);
-            workCount[cands[ck]]++;
-          }
+          var pick = eligible.slice(0, scheduled[dCur]);
+          pick.sort(function (a, b) { return a - b; });
+          dayWorking[dCur] = pick.map(function (idx) {
+            workCount[idx]++;
+            return agentPool[idx];
+          });
         }
       }
-    } else {
-      // Assign fewest-worked eligible agents first; process smaller-pool days before spike-override days
-      var assignOrder = [];
-      for (var ao = 0; ao < nDays; ao++) assignOrder.push(ao);
-      assignOrder.sort(function (a, b) {
-        return dayPoolHC[a] - dayPoolHC[b] || dailyReqS[b] - dailyReqS[a] || a - b;
-      });
-      for (var oi = 0; oi < assignOrder.length; oi++) {
-        var dCur = assignOrder[oi];
-        var eligible = [];
-        for (var ei = 0; ei < Math.min(rosterHC, dayPoolHC[dCur]); ei++) eligible.push(ei);
-        eligible.sort(function (a, b) {
-          var wa = workCount[a], wb = workCount[b];
-          if (wa !== wb) return wa - wb;
-          return ((a + dCur + (pert.offRotate || 0)) % Math.max(1, rosterHC)) - ((b + dCur + (pert.offRotate || 0)) % Math.max(1, rosterHC));
-        });
-        var pick = eligible.slice(0, scheduled[dCur]);
-        pick.sort(function (a, b) { return a - b; });
-        dayWorking[dCur] = pick.map(function (idx) {
-          workCount[idx]++;
-          return agentPool[idx];
-        });
+
+      if (weekGroups.length === 1) {
+        var legSlotMaps = [];
+        for (var lsI = 0; lsI < weekGroups[0].slots.length; lsI++) {
+          var lMap = {};
+          var lUpIdx = weekGroups[0].slots[lsI].uploadedIdx;
+          if (lUpIdx >= 0 && !dayBlocked[lUpIdx] && dayWorking[lUpIdx]) {
+            dayWorking[lUpIdx].forEach(function (ag) { lMap[ag.id] = true; });
+          }
+          legSlotMaps.push(lMap);
+        }
+        weekSlotSchedules.push({ wg: weekGroups[0], slotWorkingMaps: legSlotMaps, slotPool: weekGroups[0].slots.map(function (s) { return s.uploadedIdx >= 0 ? dayPoolHC[s.uploadedIdx] : 0; }), wExtra: extraAgentDays });
+      }
+    } else if (nDays > 0) {
+      // Calendar Mon-Sun weeks with simulated pre/post/gap boundary days for roster & off-day allocation
+      for (var wIdx = 0; wIdx < weekGroups.length; wIdx++) {
+        var wg = weekGroups[wIdx];
+        var wSlots = wg.slots;
+        var wLen = wSlots.length; // 7 (Mon..Sun)
+        var wMax = wg.maxWorkDays;
+
+        // Baseline pool for simulated boundary slots in week wg (excludes single-day hcOverride spikes)
+        var wNonOvPools = [], wAllUnblockedPools = [], wHasAnyUnblocked = false;
+        for (var upi = 0; upi < wg.uploadedDays.length; upi++) {
+          var uD = wg.uploadedDays[upi];
+          if (!dayBlocked[uD]) {
+            wHasAnyUnblocked = true;
+            wAllUnblockedPools.push(dayPoolHC[uD]);
+            if (dayModels[uD].hcOverride == null && rawSupplied[uD] != null) wNonOvPools.push(dayPoolHC[uD]);
+          }
+        }
+        var simWeekPool = wHasAnyUnblocked
+          ? (wNonOvPools.length > 0 ? Math.max.apply(null, wNonOvPools) : Math.max.apply(null, wAllUnblockedPools))
+          : 0;
+
+        var slotPool = new Array(wLen);
+        var slotReqS = new Array(wLen);
+        var slotHasOffOv = new Array(wLen);
+        var slotSched = new Array(wLen);
+        var slotWorking = new Array(wLen);
+
+        for (var k = 0; k < wLen; k++) {
+          var sl = wSlots[k];
+          slotWorking[k] = [];
+          if (sl.uploadedIdx >= 0) {
+            slotPool[k] = dayPoolHC[sl.uploadedIdx];
+            slotReqS[k] = dailyReqS[sl.uploadedIdx];
+            slotHasOffOv[k] = hasOffOv[sl.uploadedIdx];
+            slotSched[k] = hasOffOv[sl.uploadedIdx] ? scheduled[sl.uploadedIdx] : 0;
+          } else {
+            slotPool[k] = sl.open ? simWeekPool : 0;
+            slotReqS[k] = sl.open ? wg.avgReqS : 0;
+            slotHasOffOv[k] = false;
+            slotSched[k] = 0;
+          }
+        }
+
+        var wBasePool = Math.min(baselineDayPool, simWeekPool);
+        var wBudget = 0;
+        for (var wbi = 0; wbi < rosterHC; wbi++) {
+          var wElig = 0;
+          for (var wbd = 0; wbd < wLen; wbd++) {
+            if (wbi < slotPool[wbd]) wElig++;
+          }
+          wBudget += Math.min(wMax, wElig);
+        }
+        totalBudget += wBudget;
+
+        var wUsedOffOv = 0;
+        for (var wuo = 0; wuo < wLen; wuo++) {
+          if (slotHasOffOv[wuo]) wUsedOffOv += slotSched[wuo];
+        }
+        var wRem = Math.max(0, wBudget - wUsedOffOv);
+
+        // Phase 5a within Mon-Sun week across all 7 slots (uploaded + simulated pre/post)
+        while (wRem > 0) {
+          var bestWK = -1, bestWShare = -1, bestWRem = -1;
+          for (var wi1 = 0; wi1 < wLen; wi1++) {
+            if (slotHasOffOv[wi1] || slotSched[wi1] >= slotPool[wi1]) continue;
+            var reqS1w = slotReqS[wi1];
+            if (reqS1w <= 0 || slotSched[wi1] >= reqS1w) continue;
+            var rem1w = reqS1w - slotSched[wi1];
+            var share1w = rem1w / reqS1w;
+            if (share1w > bestWShare + 1e-12 || (Math.abs(share1w - bestWShare) <= 1e-12 && rem1w > bestWRem)) {
+              bestWShare = share1w; bestWRem = rem1w; bestWK = wi1;
+            }
+          }
+          if (bestWK < 0) break;
+          if (slotPool[bestWK] <= wBasePool && wBasePool < poolHC) {
+            var baseSumW = 1, baseOpenSlots = 0;
+            for (var bsw = 0; bsw < wLen; bsw++) {
+              if (slotPool[bsw] > 0 && slotPool[bsw] <= wBasePool) {
+                baseSumW += slotSched[bsw];
+                baseOpenSlots++;
+              }
+            }
+            var baseBudgetW = wBasePool * Math.min(wMax, baseOpenSlots);
+            if (baseSumW > baseBudgetW) {
+              var anyHighW = false;
+              for (var ahw = 0; ahw < wLen; ahw++) {
+                if (!slotHasOffOv[ahw] && slotPool[ahw] > wBasePool && slotSched[ahw] < slotPool[ahw] && slotSched[ahw] < slotReqS[ahw]) anyHighW = true;
+              }
+              if (!anyHighW) break;
+              bestWK = -1; bestWShare = -1; bestWRem = -1;
+              for (var dhw = 0; dhw < wLen; dhw++) {
+                if (slotHasOffOv[dhw] || slotPool[dhw] <= wBasePool) continue;
+                if (slotSched[dhw] >= slotPool[dhw] || slotReqS[dhw] <= 0 || slotSched[dhw] >= slotReqS[dhw]) continue;
+                var remHw = slotReqS[dhw] - slotSched[dhw];
+                var shareHw = remHw / slotReqS[dhw];
+                if (shareHw > bestWShare + 1e-12 || (Math.abs(shareHw - bestWShare) <= 1e-12 && remHw > bestWRem)) {
+                  bestWShare = shareHw; bestWRem = remHw; bestWK = dhw;
+                }
+              }
+              if (bestWK < 0) break;
+            }
+          }
+          slotSched[bestWK] += 1;
+          wRem -= 1;
+        }
+
+        // Phase 5b within Mon-Sun week across all 7 slots
+        var wAnyPos = slotReqS.some(function (v, idx) { return slotPool[idx] > 0 && v > 0; });
+        while (wRem > 0) {
+          var bestWK2 = -1, bestWRatio = Infinity;
+          for (var wi2 = 0; wi2 < wLen; wi2++) {
+            if (slotHasOffOv[wi2] || slotSched[wi2] >= slotPool[wi2]) continue;
+            if (slotPool[wi2] <= wBasePool && wBasePool < poolHC) {
+              var bUsedW = 1, bOpenW2 = 0;
+              for (var bb2w = 0; bb2w < wLen; bb2w++) {
+                if (slotPool[bb2w] > 0 && slotPool[bb2w] <= wBasePool) {
+                  bUsedW += slotSched[bb2w];
+                  bOpenW2++;
+                }
+              }
+              if (bUsedW > wBasePool * Math.min(wMax, bOpenW2)) continue;
+            }
+            var weightW = wAnyPos ? slotReqS[wi2] : 1;
+            if (weightW <= 0) continue;
+            var ratioW = slotSched[wi2] / weightW;
+            if (ratioW < bestWRatio - 1e-12) { bestWRatio = ratioW; bestWK2 = wi2; }
+          }
+          if (bestWK2 < 0) break;
+          slotSched[bestWK2] += 1;
+          wRem -= 1;
+        }
+
+        for (var cpyU = 0; cpyU < wLen; cpyU++) {
+          if (wSlots[cpyU].uploadedIdx >= 0) scheduled[wSlots[cpyU].uploadedIdx] = slotSched[cpyU];
+        }
+
+        var wSchedTot = 0;
+        for (var wts = 0; wts < wLen; wts++) wSchedTot += slotSched[wts];
+        var wExtra = Math.max(0, wSchedTot - wBudget);
+        extraAgentDays += wExtra;
+        if (wExtra > 0) {
+          workRuleViolated = true;
+          warnings.push(wg.weekLabel + ' (' + wg.weekStart + '..' + wg.weekEnd + ') max work days (' + wMax + ') exceeded: ' + wExtra + ' extra agent-days scheduled (allowed ' + wBudget + ', scheduled ' + wSchedTot + ').');
+        }
+
+        // Step 6 within Mon-Sun week across all 7 slots
+        var wCount = new Array(rosterHC);
+        for (var wc0 = 0; wc0 < rosterHC; wc0++) wCount[wc0] = 0;
+
+        function tryOneHopAdd(targetSlot) {
+          var inTarget = {};
+          for (var it = 0; it < slotWorking[targetSlot].length; it++) inTarget[slotWorking[targetSlot][it].id] = true;
+          for (var y = 0; y < Math.min(rosterHC, slotPool[targetSlot]); y++) {
+            var agY = agentPool[y];
+            if (inTarget[agY.id]) continue;
+            for (var s2 = 0; s2 < wLen; s2++) {
+              if (s2 === targetSlot) continue;
+              var yPos = -1;
+              var inS2 = {};
+              for (var p2 = 0; p2 < slotWorking[s2].length; p2++) {
+                inS2[slotWorking[s2][p2].id] = true;
+                if (slotWorking[s2][p2].id === agY.id) yPos = p2;
+              }
+              if (yPos < 0) continue;
+              for (var z = 0; z < Math.min(rosterHC, slotPool[s2]); z++) {
+                if (wCount[z] < wMax && !inS2[agentPool[z].id]) {
+                  slotWorking[s2][yPos] = agentPool[z];
+                  wCount[z]++;
+                  slotWorking[targetSlot].push(agY);
+                  return true;
+                }
+              }
+            }
+          }
+          return false;
+        }
+
+        if (settings.consecutiveOffDays && offDays > 0 && offDays < 7 && wExtra === 0) {
+          for (var ajw = 0; ajw < rosterHC; ajw++) {
+            var bestOffW = (ajw + (pert.offRotate || 0)) % wLen;
+            var bestWasteW = Infinity;
+            for (var osw = 0; osw < wLen; osw++) {
+              var wasteW = 0;
+              for (var oow = 0; oow < offDays; oow++) {
+                var kOff = (osw + oow) % wLen;
+                var needW = Math.max(0, slotSched[kOff] - slotWorking[kOff].length);
+                wasteW += needW * 10 + slotReqS[kOff] * 0.01;
+              }
+              wasteW += ((osw + ajw + (pert.offRotate || 0)) % wLen) * 0.05;
+              if (wasteW < bestWasteW) { bestWasteW = wasteW; bestOffW = osw; }
+            }
+            var offMapW = {};
+            for (var okw = 0; okw < offDays; okw++) offMapW[(bestOffW + okw) % wLen] = true;
+            for (var dmiW = 0; dmiW < wLen; dmiW++) {
+              if (!offMapW[dmiW] && ajw < slotPool[dmiW]) {
+                slotWorking[dmiW].push(agentPool[ajw]);
+                wCount[ajw]++;
+              }
+            }
+          }
+          for (var drw = 0; drw < wLen; drw++) {
+            while (slotWorking[drw].length > slotSched[drw]) {
+              slotWorking[drw].sort(function (a, b) {
+                var ia = parseInt(a.id.slice(1), 10) - 1, ib = parseInt(b.id.slice(1), 10) - 1;
+                return wCount[ib] - wCount[ia] || workCount[ib] - workCount[ia] || ib - ia;
+              });
+              var remAgW = slotWorking[drw].pop();
+              wCount[parseInt(remAgW.id.slice(1), 10) - 1]--;
+            }
+          }
+          for (var drf = 0; drf < wLen; drf++) {
+            while (slotWorking[drf].length < slotSched[drf]) {
+              var inDayW = {};
+              slotWorking[drf].forEach(function (a) { inDayW[a.id] = true; });
+              var candsUnder = [];
+              var candsAny = [];
+              for (var ci2w = 0; ci2w < Math.min(rosterHC, slotPool[drf]); ci2w++) {
+                if (!inDayW[agentPool[ci2w].id]) {
+                  if (wCount[ci2w] < wMax) candsUnder.push(ci2w);
+                  else candsAny.push(ci2w);
+                }
+              }
+              if (candsUnder.length > 0) {
+                candsUnder.sort(function (a, b) { return wCount[a] - wCount[b] || workCount[a] - workCount[b] || a - b; });
+                slotWorking[drf].push(agentPool[candsUnder[0]]);
+                wCount[candsUnder[0]]++;
+              } else if (!tryOneHopAdd(drf)) {
+                if (candsAny.length === 0) break;
+                candsAny.sort(function (a, b) { return wCount[a] - wCount[b] || workCount[a] - workCount[b] || a - b; });
+                slotWorking[drf].push(agentPool[candsAny[0]]);
+                wCount[candsAny[0]]++;
+              }
+            }
+          }
+        } else {
+          var wAssignOrder = [];
+          for (var aoW = 0; aoW < wLen; aoW++) wAssignOrder.push(aoW);
+          wAssignOrder.sort(function (a, b) {
+            return slotPool[a] - slotPool[b] || slotReqS[b] - slotReqS[a] || a - b;
+          });
+          for (var oiw = 0; oiw < wAssignOrder.length; oiw++) {
+            var dCurW = wAssignOrder[oiw];
+            while (slotWorking[dCurW].length < slotSched[dCurW]) {
+              var inCurW = {};
+              slotWorking[dCurW].forEach(function (a) { inCurW[a.id] = true; });
+              var eligibleUnder = [], eligibleOver = [];
+              for (var eiw = 0; eiw < Math.min(rosterHC, slotPool[dCurW]); eiw++) {
+                if (!inCurW[agentPool[eiw].id]) {
+                  if (wCount[eiw] < wMax) eligibleUnder.push(eiw);
+                  else eligibleOver.push(eiw);
+                }
+              }
+              if (eligibleUnder.length > 0) {
+                eligibleUnder.sort(function (a, b) {
+                  if (wCount[a] !== wCount[b]) return wCount[a] - wCount[b];
+                  if (workCount[a] !== workCount[b]) return workCount[a] - workCount[b];
+                  return ((a + dCurW + (pert.offRotate || 0)) % Math.max(1, rosterHC)) - ((b + dCurW + (pert.offRotate || 0)) % Math.max(1, rosterHC));
+                });
+                slotWorking[dCurW].push(agentPool[eligibleUnder[0]]);
+                wCount[eligibleUnder[0]]++;
+              } else if (wExtra === 0 && tryOneHopAdd(dCurW)) {
+                continue;
+              } else if (eligibleOver.length > 0) {
+                eligibleOver.sort(function (a, b) {
+                  if (wCount[a] !== wCount[b]) return wCount[a] - wCount[b];
+                  if (workCount[a] !== workCount[b]) return workCount[a] - workCount[b];
+                  return ((a + dCurW + (pert.offRotate || 0)) % Math.max(1, rosterHC)) - ((b + dCurW + (pert.offRotate || 0)) % Math.max(1, rosterHC));
+                });
+                slotWorking[dCurW].push(agentPool[eligibleOver[0]]);
+                wCount[eligibleOver[0]]++;
+              } else {
+                break;
+              }
+            }
+            slotWorking[dCurW].sort(function (a, b) {
+              return parseInt(a.id.slice(1), 10) - parseInt(b.id.slice(1), 10);
+            });
+          }
+        }
+
+        for (var wu = 0; wu < rosterHC; wu++) workCount[wu] += wCount[wu];
+
+        var slotWorkMaps = [];
+        for (var ckS = 0; ckS < wLen; ckS++) {
+          var sWorkMap = {};
+          for (var wiM = 0; wiM < slotWorking[ckS].length; wiM++) sWorkMap[slotWorking[ckS][wiM].id] = true;
+          slotWorkMaps.push(sWorkMap);
+          var upIdxS = wSlots[ckS].uploadedIdx;
+          if (upIdxS >= 0) {
+            dayWorking[upIdxS] = slotWorking[ckS].slice();
+          }
+        }
+        weekSlotSchedules.push({ wg: wg, slotWorkingMaps: slotWorkMaps, slotPool: slotPool, wExtra: wExtra });
       }
     }
 
@@ -4058,6 +4541,100 @@
       }
     }
 
+    // Build Mon-Sun calendar week summaries & per-agent weekly off-day compliance records
+    var weeksMeta = [];
+    var weeklyAgentCompliance = [];
+    var compTotal = 0, compPassed = 0, compBlocked = 0;
+    for (var wmI = 0; wmI < weekSlotSchedules.length; wmI++) {
+      var wss = weekSlotSchedules[wmI];
+      var wgM = wss.wg;
+      var wSlotsM = wgM.slots;
+      var wMaps = wss.slotWorkingMaps;
+      var wHasBlockedDay = wgM.uploadedDays.some(function (uIdx) { return dayBlocked[uIdx]; });
+      var wCompliantAgents = 0;
+      for (var agIdx = 0; agIdx < agentPool.length; agIdx++) {
+        var agObj = agentPool[agIdx];
+        var simPreOff = 0, simPreWork = 0, upOff = 0, upWork = 0, simPostOff = 0, simPostWork = 0;
+        var patternParts = [], detailParts = [];
+        for (var skC = 0; skC < wSlotsM.length; skC++) {
+          var slC = wSlotsM[skC];
+          var dName = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][slC.dowIdx] || ('D' + (skC + 1));
+          var isWorking = false;
+          var isBlkSlot = slC.uploadedIdx >= 0 && dayBlocked[slC.uploadedIdx];
+          if (!isBlkSlot) {
+            if (slC.uploadedIdx >= 0) isWorking = Boolean(agObj.shiftsByDay[slC.date]);
+            else isWorking = Boolean(wMaps[skC] && wMaps[skC][agObj.id]);
+          }
+          if (slC.uploadedIdx >= 0) {
+            if (isBlkSlot) {
+              patternParts.push('BLK');
+              detailParts.push(dName + ' ' + slC.date + ': BLOCKED');
+            } else if (isWorking) {
+              upWork++;
+              patternParts.push('W');
+              detailParts.push(dName + ' ' + slC.date + ': Data WORK');
+            } else {
+              upOff++;
+              patternParts.push('O');
+              detailParts.push(dName + ' ' + slC.date + ': Data OFF');
+            }
+          } else if (slC.isSimPre) {
+            if (isWorking) { simPreWork++; patternParts.push('sW'); detailParts.push(dName + ' ' + slC.date + ': Sim Pre WORK'); }
+            else { simPreOff++; patternParts.push('sO'); detailParts.push(dName + ' ' + slC.date + ': Sim Pre OFF'); }
+          } else {
+            if (isWorking) { simPostWork++; patternParts.push('sW'); detailParts.push(dName + ' ' + slC.date + ': Sim ' + (slC.isSimGap ? 'Gap' : 'Post') + ' WORK'); }
+            else { simPostOff++; patternParts.push('sO'); detailParts.push(dName + ' ' + slC.date + ': Sim ' + (slC.isSimGap ? 'Gap' : 'Post') + ' OFF'); }
+          }
+        }
+        var totalWeekOff = simPreOff + upOff + simPostOff;
+        var totalWeekWork = simPreWork + upWork + simPostWork;
+        var agCompliant = !wHasBlockedDay && totalWeekOff >= offDays && totalWeekWork <= wgM.maxWorkDays;
+        compTotal++;
+        if (wHasBlockedDay) compBlocked++;
+        else if (agCompliant) { compPassed++; wCompliantAgents++; }
+        weeklyAgentCompliance.push({
+          agentId: agObj.id,
+          weekIdx: wgM.weekIdx,
+          weekLabel: wgM.weekLabel,
+          weekStart: wgM.weekStart,
+          weekEnd: wgM.weekEnd,
+          uploadedDays: wgM.uploadedDays.length,
+          simPreDays: wgM.simPreCount,
+          simPostDays: wgM.simPostCount + wgM.simGapCount,
+          simPreOff: simPreOff,
+          uploadedOff: upOff,
+          simPostOff: simPostOff,
+          totalWeekOff: totalWeekOff,
+          requiredOffDays: offDays,
+          simWork: simPreWork + simPostWork,
+          uploadedWork: upWork,
+          totalWeekWork: totalWeekWork,
+          maxWeekWork: wgM.maxWorkDays,
+          pattern: patternParts.join(' '),
+          detailText: detailParts.join(' | '),
+          blocked: wHasBlockedDay,
+          compliant: agCompliant,
+          status: wHasBlockedDay ? 'BLOCKED' : (agCompliant ? 'PASS' : 'SHORT')
+        });
+      }
+      weeksMeta.push({
+        weekIdx: wgM.weekIdx,
+        weekLabel: wgM.weekLabel,
+        weekStart: wgM.weekStart,
+        weekEnd: wgM.weekEnd,
+        uploadedDays: wgM.uploadedDays.length,
+        simPreCount: wgM.simPreCount,
+        simPostCount: wgM.simPostCount,
+        simGapCount: wgM.simGapCount,
+        hasPadding: wgM.hasPadding,
+        maxWorkDays: wgM.maxWorkDays,
+        requiredOffDays: offDays,
+        blocked: wHasBlockedDay,
+        compliantAgents: wCompliantAgents,
+        totalAgents: agentPool.length
+      });
+    }
+
     // Build canonical signature for deduplication (R01)
     var sigParts = [];
     for (var sd = 0; sd < daysOut.length; sd++) {
@@ -4076,6 +4653,17 @@
       rosterHC: rosterHC,
       hcAssumed: hcAssumed,
       maxWorkDays: maxWorkDays,
+      weeklyMaxWorkDays: weeklyMaxWorkDays,
+      weekCount: weekGroups.length,
+      weeks: weeksMeta,
+      weeklyAgentCompliance: weeklyAgentCompliance,
+      weeklyComplianceSummary: {
+        totalAgentWeeks: compTotal,
+        compliantAgentWeeks: compPassed,
+        blockedAgentWeeks: compBlocked,
+        nonCompliantAgentWeeks: Math.max(0, compTotal - compPassed - compBlocked),
+        allCompliant: compTotal > 0 && compBlocked === 0 && compPassed === compTotal
+      },
       offDays: offDays,
       extraAgentDays: extraAgentDays,
       shiftDurSec: shiftDurSec,
@@ -4087,6 +4675,67 @@
     };
   }
 
+  function resolveOperatingDay(inp, settings) {
+    var ivSec = settings.intervalSec > 0 ? settings.intervalSec : 1800;
+    var srcIvs = inp.intervals || [];
+    var baseOpen = inp.openSec != null ? inp.openSec : (srcIvs.length > 0 ? (srcIvs[0].startSec || 0) : 0);
+    var baseClose = inp.closeSec != null ? inp.closeSec : (srcIvs.length > 0 ? (srcIvs[srcIvs.length - 1].startSec + ivSec) : (baseOpen + ivSec));
+    var targetOpen = baseOpen;
+    var targetClose = baseClose;
+    if (settings.is24Hours) {
+      targetOpen = 0;
+      targetClose = 86400;
+    } else if (root.WFM_DATA && root.WFM_DATA.parseTimeSec) {
+      var oParsed = settings.openTime ? root.WFM_DATA.parseTimeSec(settings.openTime, false) : null;
+      var cParsed = settings.closeTime ? root.WFM_DATA.parseTimeSec(settings.closeTime, true) : null;
+      if (oParsed != null && cParsed != null) {
+        if (cParsed > oParsed) { targetOpen = oParsed; targetClose = cParsed; }
+      } else if (oParsed != null && oParsed < targetClose) {
+        targetOpen = oParsed;
+      } else if (cParsed != null && cParsed > targetOpen) {
+        targetClose = cParsed;
+      }
+    }
+    var expectedCount = Math.max(1, Math.round((targetClose - targetOpen) / ivSec));
+    var alreadyAligned = targetOpen === baseOpen && targetClose === baseClose && srcIvs.length === expectedCount;
+    if (alreadyAligned) {
+      var seqOk = true;
+      for (var si = 0; si < srcIvs.length; si++) {
+        if (srcIvs[si].startSec !== targetOpen + si * ivSec) { seqOk = false; break; }
+      }
+      if (seqOk) return { openSec: targetOpen, closeSec: targetClose, intervals: srcIvs };
+    }
+    var mapSec = {};
+    for (var i = 0; i < srcIvs.length; i++) mapSec[srcIvs[i].startSec] = srcIvs[i];
+    var curModel = settings.model || 'ERLANG_AMAX';
+    var refIv = srcIvs[0] || {};
+    var outIvs = [];
+    for (var s = targetOpen; s < targetClose; s += ivSec) {
+      if (mapSec[s]) {
+        outIvs.push(mapSec[s]);
+      } else {
+        var ph = Math.floor(s / 3600) % 24, pm = Math.floor((s % 3600) / 60);
+        var pLbl = String(ph).padStart(2, '0') + ':' + String(pm).padStart(2, '0');
+        outIvs.push({
+          date: inp.date,
+          startSec: s,
+          label: pLbl,
+          calls: 0,
+          aht: 0,
+          maxPatience: curModel === 'ERLANG_AMAX' ? (refIv.maxPatience != null ? refIv.maxPatience : settings.defaultMaxPatience) : null,
+          avgPatience: curModel === 'ERLANG_A' ? (refIv.avgPatience != null ? refIv.avgPatience : null) : null,
+          absenteeism: refIv.absenteeism != null ? refIv.absenteeism : (settings.absenteeism || 0),
+          outboundVolume: 0,
+          outboundAHT: 0,
+          hc: null,
+          shrinkage: null,
+          isFilledOperating: true
+        });
+      }
+    }
+    return { openSec: targetOpen, closeSec: targetClose, intervals: outIvs };
+  }
+
   /* Full analytical WFM pipeline: evaluates every interval + day + achievement */
   function evaluatePlan(dayInputs, settings, roster) {
     var K = root.WFM_KERNEL;
@@ -4096,6 +4745,8 @@
 
     for (var d = 0; d < dayInputs.length; d++) {
       var inp = dayInputs[d];
+      var effDay = resolveOperatingDay(inp, settings);
+      var effIntervals = effDay.intervals;
       var rDay = roster && roster.days && roster.days[d] ? roster.days[d] : null;
       var ov = inp.override || {};
       var shrDay = ov.shrinkage != null ? ov.shrinkage : settings.shrinkage;
@@ -4109,8 +4760,8 @@
 
       // Collect distinct interval HC values to detect ambiguity under DAILY_POOL mode
       var hcSeen = {}, distinctHCValues = [];
-      for (var hci = 0; hci < inp.intervals.length; hci++) {
-        var hv = inp.intervals[hci].hc;
+      for (var hci = 0; hci < effIntervals.length; hci++) {
+        var hv = effIntervals[hci].hc;
         if (hv != null && hv !== '' && isFinite(Number(hv))) {
           var hn = Number(hv);
           if (!hcSeen[hn]) { hcSeen[hn] = true; distinctHCValues.push(hn); }
@@ -4127,8 +4778,8 @@
       var totOutbound = 0, reqPeak = 0, schedPeak = 0, availPeak = 0, missedIvs = 0, gapIvSum = 0;
       var intervalsOut = [];
 
-      for (var i = 0; i < inp.intervals.length; i++) {
-        var iv = inp.intervals[i];
+      for (var i = 0; i < effIntervals.length; i++) {
+        var iv = effIntervals[i];
         var calls = Math.max(0, Number(iv.calls) || 0);
         var aht = Math.max(0, Number(iv.aht) || 0);
         var obVol = Math.max(0, Number(iv.outboundVolume) || 0);
@@ -4311,8 +4962,8 @@
 
       dayResults.push({
         date: inp.date,
-        openSec: inp.openSec,
-        closeSec: inp.closeSec,
+        openSec: effDay.openSec,
+        closeSec: effDay.closeSec,
         hcMode: hcMode,
         hcAmbiguous: dayHcAmbiguous,
         hcBlocked: dayHcAmbiguous,
@@ -4322,6 +4973,7 @@
         hcAssumed: rDay && !dayHcAmbiguous ? Boolean(rDay.hcAssumed) : false,
         poolHC: poolHC,
         rosterPoolHC: poolHC,
+        dayPoolHC: dayHC,
         dayHC: dayHC,
         offCount: offDayCount,
         gapDaily: gapDaily,
@@ -4337,7 +4989,7 @@
         outboundVolume: totOutbound,
         outboundAHT: totOutbound > 0 ? totOutHandle / totOutbound : 0,
         aht: totOffered > 0 ? totInHandle / totOffered : 0,
-        erlangs: totInHandle / (inp.intervals.length * ivSec || 1),
+        erlangs: totInHandle / (effIntervals.length * ivSec || 1),
         workloadHours: totInHandle / 3600,
         outboundHours: totOutHandle / 3600,
         answered: totAnswered,
@@ -4598,20 +5250,10 @@
       } else if (distinctHC.length === 1) {
         inputHC = distinctHC[0];
       }
-      var openSec = d.openSec;
-      var closeSec = d.closeSec;
-      if (settings.openTime && root.WFM_DATA && root.WFM_DATA.parseTimeSec) {
-        var oParsed = root.WFM_DATA.parseTimeSec(settings.openTime);
-        if (oParsed != null && oParsed < closeSec) openSec = Math.max(openSec, oParsed);
-      }
-      if (settings.closeTime && root.WFM_DATA && root.WFM_DATA.parseTimeSec) {
-        var cParsed = root.WFM_DATA.parseTimeSec(settings.closeTime);
-        if (cParsed != null && cParsed > openSec) closeSec = Math.min(closeSec, cParsed);
-      }
       return {
         date: d.date,
-        openSec: openSec,
-        closeSec: closeSec,
+        openSec: d.openSec,
+        closeSec: d.closeSec,
         intervals: d.intervals,
         inputHC: inputHC,
         distinctHCValues: distinctHC,
@@ -4838,8 +5480,8 @@
     return pad2(h) + ':' + pad2(m);
   }
 
-  /* Time normalization: HH:MM, HH:MM:SS, AM/PM -> seconds from midnight */
-  function parseTimeSec(raw) {
+  /* Time normalization: HH:MM, HH:MM:SS, AM/PM -> seconds from midnight (optional 24:00 end boundary) */
+  function parseTimeSec(raw, allowEnd24) {
     var v = String(raw || '').trim().toUpperCase();
     var m = v.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/);
     if (!m) return null;
@@ -4849,6 +5491,8 @@
       if (h < 1 || h > 12) return null;
       if (m[4] === 'PM' && h < 12) h += 12;
       if (m[4] === 'AM' && h === 12) h = 0;
+    } else if (allowEnd24 && h === 24 && mn === 0 && sc === 0) {
+      return 86400;
     } else if (h > 23) return null;
     return h * 3600 + mn * 60 + sc;
   }
@@ -5616,6 +6260,7 @@
       weeklyOffDays: 2,
       consecutiveOffDays: false,
       businessDays: [true, true, true, true, true, true, true],
+      is24Hours: false,
       openTime: '',
       closeTime: '',
       weeklyRosterHCOverride: 0,
@@ -5656,6 +6301,7 @@
     replay: { idx: 0, playing: false, speed: 10, timer: null, snapshot: null },
     simQueue: { date: null, type: 'ALL', status: 'ALL', interval: 'ALL', query: '' },
     simAgents: { date: null, agentId: 'ALL', state: 'ALL', interval: 'ALL', query: '', summaryQuery: '' },
+    schedCompliance: { week: 'ALL', status: 'ALL', query: '' },
     calc: getDefaultCalc(),
     settings: getDefaultSettings(),
     modelValidation: null,
@@ -5699,6 +6345,7 @@
     STATE.replay = { idx: 0, playing: false, speed: 10, timer: null, snapshot: null };
     STATE.simQueue = { date: null, type: 'ALL', status: 'ALL', interval: 'ALL', query: '' };
     STATE.simAgents = { date: null, agentId: 'ALL', state: 'ALL', interval: 'ALL', query: '', summaryQuery: '' };
+    STATE.schedCompliance = { week: 'ALL', status: 'ALL', query: '' };
     STATE.calc = getDefaultCalc();
     STATE.settings = getDefaultSettings();
     STATE.modelValidation = null;
@@ -6709,20 +7356,39 @@
           renderSettings();
         } }),
         'Require consecutive off days'
+      ]),
+      el('label', { class: 'check-row', style: 'margin-left:10px' }, [
+        el('input', { type: 'checkbox', checked: !!s.is24Hours, onchange: function (e) {
+          s.is24Hours = e.target.checked;
+          recomputePlan(true, s.is24Hours ? '24-hour operation enabled (00:00–24:00)' : '24-hour operation disabled');
+          renderSettings();
+        } }),
+        '24 hours (00:00–24:00)'
       ])
     ]));
 
-    function timeField(label, key, hint) {
-      return el('div', { class: 'field' }, [
+    function timeField(label, key, hint, isDisabled, lockedDisplay) {
+      return el('div', { class: isDisabled ? 'field field-dim' : 'field' }, [
         el('label', { text: label }),
-        el('input', { type: 'text', placeholder: 'Auto (CSV)', value: s[key] || '', onchange: function (e) {
-          s[key] = e.target.value.trim();
-          recomputePlan(true, 'Setting "' + label + '" updated');
-          renderActiveView();
-        } }),
+        el('input', {
+          type: 'text',
+          placeholder: isDisabled ? lockedDisplay : 'Auto (CSV)',
+          disabled: isDisabled ? true : null,
+          value: isDisabled ? lockedDisplay : (s[key] || ''),
+          onchange: function (e) {
+            if (isDisabled) return;
+            s[key] = e.target.value.trim();
+            recomputePlan(true, 'Setting "' + label + '" updated');
+            renderActiveView();
+          }
+        }),
         hint ? el('span', { class: 'field-hint', text: hint }) : null
       ]);
     }
+    var hoursRow = el('div', { class: 'grid grid-4', style: 'margin-top:10px' }, [
+      timeField('Opening time (HH:MM)', 'openTime', s.is24Hours ? 'Dimmed while 24 hours mode is checked.' : 'Blank = use CSV hours; supports 00:00–23:59.', !!s.is24Hours, '00:00'),
+      timeField('Closing time (HH:MM)', 'closeTime', s.is24Hours ? 'Dimmed while 24 hours mode is checked.' : 'Blank = use CSV hours; supports up to 24:00 (pads 0-call intervals).', !!s.is24Hours, '24:00')
+    ]);
 
     root.appendChild(el('div', { class: 'panel' }, [
       el('div', { class: 'panel-head' }, [
@@ -6733,11 +7399,10 @@
         numField('Productive hours / shift', 'productiveHours', null, 0.5, null, 2, 12),
         numField('Weekly off days', 'weeklyOffDays', null, 1, 'Max work days W = min(7 − off, open days).', 0, 6),
         numField('Weekly HC override (0 = auto)', 'weeklyRosterHCOverride', null, 1, null, 0, 1000),
-        timeField('Opening time (HH:MM)', 'openTime', 'Leave blank to use CSV hours.'),
-        timeField('Closing time (HH:MM)', 'closeTime', 'Leave blank to use CSV hours.'),
         breakCountField
       ].concat(breakDurFields)),
-      bDaysRow
+      bDaysRow,
+      hoursRow
     ]));
 
     root.appendChild(el('div', { class: 'panel' }, [
@@ -8149,13 +8814,136 @@
       })
     ]));
 
+    // Weekly Off-Day Compliance Report (Mon–Sun Calendar Weeks with simulated pre/post edge days)
+    var compRows = Array.isArray(r.weeklyAgentCompliance) ? r.weeklyAgentCompliance : [];
+    var weekList = Array.isArray(r.weeks) ? r.weeks : [];
+    var compSum = r.weeklyComplianceSummary || { totalAgentWeeks: compRows.length, compliantAgentWeeks: 0, blockedAgentWeeks: 0, nonCompliantAgentWeeks: 0, allCompliant: false };
+    var scFilt = STATE.schedCompliance || (STATE.schedCompliance = { week: 'ALL', status: 'ALL', query: '' });
+    if (scFilt.week !== 'ALL' && !weekList.some(function (w) { return w.weekLabel === scFilt.week; })) {
+      scFilt.week = 'ALL';
+    }
+    var paddedNotes = weekList.filter(function (w) { return w.hasPadding; }).map(function (w) {
+      var parts = [];
+      if (w.simPreCount > 0) parts.push('+' + w.simPreCount + ' pre-day(s) simulated');
+      if (w.simPostCount > 0) parts.push('+' + w.simPostCount + ' post-day(s) simulated');
+      if (w.simGapCount > 0) parts.push('+' + w.simGapCount + ' gap day(s) simulated');
+      return w.weekLabel + ' (' + w.weekStart + '..' + w.weekEnd + ': ' + parts.join(', ') + ')';
+    });
+    var compNoticeCls = isSchedBlocked ? 'notice notice-err' : (compSum.nonCompliantAgentWeeks > 0 ? 'notice notice-warn' : 'notice notice-ok');
+    var compNoticeTxt = isSchedBlocked
+      ? 'Weekly off-day compliance blocked while DAILY_POOL HC ambiguity is unresolved.'
+      : (compSum.compliantAgentWeeks + ' / ' + compSum.totalAgentWeeks + ' agent-weeks compliant (' +
+        (compSum.totalAgentWeeks > 0 ? ((100 * compSum.compliantAgentWeeks / compSum.totalAgentWeeks).toFixed(1)) : '0.0') +
+        '%) across ' + weekList.length + ' Mon–Sun week(s) · Off target: ' + r.offDays + 'd/wk (max ' +
+        (r.weeklyMaxWorkDays != null ? r.weeklyMaxWorkDays : r.maxWorkDays) + 'W/wk)' +
+        (paddedNotes.length > 0 ? ' · Boundary simulation: ' + paddedNotes.join(' ; ') : ' · Complete Mon–Sun week(s), 0 simulated edge days.'));
+
+    var wkSel = el('select', {
+      style: 'width:210px',
+      onchange: function (e) { scFilt.week = e.target.value; renderComplianceTable(); }
+    }, [['ALL', 'All Mon–Sun Weeks (' + weekList.length + ')']].concat(weekList.map(function (w) {
+      return [w.weekLabel, w.weekLabel + ' · ' + w.weekStart + '..' + w.weekEnd + (w.hasPadding ? ' *' : '')];
+    })).map(function (o) {
+      return el('option', { value: o[0], text: o[1], selected: scFilt.week === o[0] });
+    }));
+    var stCompSel = el('select', {
+      style: 'width:155px',
+      onchange: function (e) { scFilt.status = e.target.value; renderComplianceTable(); }
+    }, [['ALL', 'All Statuses'], ['PASS', 'PASS (Compliant)'], ['SHORT', 'SHORT (Violation)'], ['BLOCKED', 'BLOCKED']].map(function (o) {
+      return el('option', { value: o[0], text: o[1], selected: scFilt.status === o[0] });
+    }));
+    var agCompInput = el('input', {
+      type: 'text', placeholder: 'Filter Agent ID (e.g. A001)...', style: 'width:210px', value: scFilt.query,
+      oninput: function (e) { scFilt.query = e.target.value; renderComplianceTable(); }
+    });
+    var compCountTag = el('span', { class: 'muted' });
+    var compTableHost = el('div');
+
+    root.appendChild(el('div', { class: 'panel' }, [
+      el('div', { class: 'panel-head' }, [
+        el('div', null, [
+          el('h2', { class: 'panel-title', text: 'Weekly Off-Day Compliance Report (Mon–Sun Calendar Weeks)' }),
+          el('p', { class: 'panel-sub', text: 'Evaluates every agent strictly over Mon–Sun weeks. Partial start/end weeks simulate missing boundary days (sO = Sim Off, sW = Sim Work, O = Data Off, W = Data Work) so every agent satisfies weekly off days.' })
+        ]),
+        compCountTag
+      ]),
+      el('div', { class: compNoticeCls, text: compNoticeTxt }),
+      el('div', { class: 'row', style: 'flex-wrap:wrap;gap:10px;margin:10px 0' }, [wkSel, stCompSel, agCompInput]),
+      compTableHost
+    ]));
+
+    function renderComplianceTable() {
+      clearNode(compTableHost);
+      var needle = (scFilt.query || '').trim().toLowerCase();
+      var filtRows = compRows.filter(function (row) {
+        if (scFilt.week !== 'ALL' && row.weekLabel !== scFilt.week) return false;
+        if (scFilt.status !== 'ALL' && row.status !== scFilt.status) return false;
+        if (needle && row.agentId.toLowerCase().indexOf(needle) < 0 && (row.weekStart + '..' + row.weekEnd).toLowerCase().indexOf(needle) < 0) return false;
+        return true;
+      });
+      compCountTag.textContent = filtRows.length + ' of ' + compRows.length + ' agent-weeks';
+      var compRowNodes = filtRows.map(function (row) {
+        var patCell = el('td', { class: 'num', text: row.pattern });
+        attachTip(patCell, row.agentId + ' · ' + row.weekLabel + ' (' + row.weekStart + '..' + row.weekEnd + '): ' + row.detailText);
+        var stCls = row.status === 'PASS' ? 'st-met' : 'st-miss';
+        return el('tr', null, [
+          el('td', { class: 'num', text: row.weekLabel }),
+          el('td', { class: 'num muted', text: row.weekStart + '..' + row.weekEnd }),
+          el('td', { class: 'num', text: row.agentId }),
+          el('td', { class: 'num right', text: String(row.uploadedDays) }),
+          el('td', { class: 'num right muted', text: String(row.simPreOff) }),
+          el('td', { class: 'num right', text: String(row.uploadedOff) }),
+          el('td', { class: 'num right muted', text: String(row.simPostOff) }),
+          el('td', { class: 'num right', text: String(row.totalWeekOff) }),
+          el('td', { class: 'num right muted', text: String(row.requiredOffDays) }),
+          el('td', { class: 'num right muted', text: String(row.simWork) }),
+          el('td', { class: 'num right', text: String(row.uploadedWork) }),
+          el('td', { class: 'num right', text: String(row.totalWeekWork) }),
+          patCell,
+          el('td', { class: 'right' }, [el('span', { class: stCls, text: row.status })])
+        ]);
+      });
+      var compExpRows = filtRows.map(function (row) {
+        return [
+          row.weekLabel, row.weekStart + '..' + row.weekEnd, row.agentId, row.uploadedDays,
+          row.simPreOff, row.uploadedOff, row.simPostOff, row.totalWeekOff, row.requiredOffDays,
+          row.simWork, row.uploadedWork, row.totalWeekWork, row.pattern, row.status
+        ];
+      });
+      compTableHost.appendChild(buildPagedTable({
+        id: 'weekly-off-compliance',
+        headers: [
+          { label: 'Week', cls: '' }, { label: 'Mon–Sun Range', cls: '' }, { label: 'Agent ID', cls: '' },
+          { label: 'Up Days', cls: 'right' }, { label: 'Sim Pre Off', cls: 'right' }, { label: 'Data Off', cls: 'right' },
+          { label: 'Sim Post Off', cls: 'right' }, { label: 'Total Off', cls: 'right' }, { label: 'Req Off', cls: 'right' },
+          { label: 'Sim Work', cls: 'right' }, { label: 'Data Work', cls: 'right' }, { label: 'Total Work', cls: 'right' },
+          { label: 'Mon–Sun Pattern (M T W T F S S)', cls: '' }, { label: 'Status', cls: 'right' }
+        ],
+        exportHeaders: [
+          'Week', 'Mon_Sun_Range', 'Agent_ID', 'Uploaded_Days', 'Sim_Pre_Off', 'Data_Off', 'Sim_Post_Off',
+          'Total_Off', 'Required_Off', 'Sim_Work', 'Data_Work', 'Total_Work', 'Mon_Sun_Pattern', 'Status'
+        ],
+        rowNodes: compRowNodes,
+        exportRows: compExpRows,
+        exportName: 'queuelab-weekly-off-compliance',
+        sheetName: 'Weekly Off Compliance',
+        defaultSize: 15,
+        exportDisabled: isSchedBlocked,
+        exportDisabledReason: 'Exports blocked while DAILY_POOL HC ambiguity is unresolved.'
+      }));
+    }
+    renderComplianceTable();
+
     // Weekly Agent-Level Roster table (paginated + Excel export)
     var rHeaders = [{ label: 'Agent ID', cls: '' }, { label: 'Work / Off', cls: 'right' }].concat(r.days.map(function (d) { return { label: d.date.slice(5), cls: '' }; }));
     var rExpHeaders = ['Agent_ID', 'Work_Days', 'Off_Days'].concat(r.days.map(function (d) { return d.date; }));
     var rExpRows = [];
     var aRows = r.agentPool.map(function (ag) {
       var daysCell = el('td', { class: 'num right', text: ag.workDays.length + 'W / ' + ag.offDays.length + 'O' });
-      attachTip(daysCell, ag.id + ': ' + ag.workDays.length + ' work days (max ' + r.maxWorkDays + '), ' + ag.offDays.length + ' off days');
+      var wMaxWk = r.weeklyMaxWorkDays != null ? r.weeklyMaxWorkDays : r.maxWorkDays;
+      attachTip(daysCell, r.days.length > 7
+        ? (ag.id + ': ' + ag.workDays.length + ' work days / ' + ag.offDays.length + ' off days across ' + r.days.length + ' days (max ' + wMaxWk + ' work/wk · limit ' + r.maxWorkDays + ')')
+        : (ag.id + ': ' + ag.workDays.length + ' work days (max ' + r.maxWorkDays + '), ' + ag.offDays.length + ' off days'));
       var cells = [el('td', { class: 'num', text: ag.id }), daysCell];
       var eRow = [ag.id, ag.workDays.length, ag.offDays.length];
       r.days.forEach(function (d, di) {
@@ -8179,11 +8967,14 @@
       rExpRows.push(eRow);
       return el('tr', null, cells);
     });
+    var rosterScopeTxt = r.days.length > 7
+      ? (r.rosterHC + ' agents · ' + r.days.length + ' days (max ' + (r.weeklyMaxWorkDays != null ? r.weeklyMaxWorkDays : r.maxWorkDays) + ' work / ' + r.offDays + ' off per week)')
+      : (r.rosterHC + ' agents · max ' + r.maxWorkDays + ' work / ' + r.offDays + ' off');
     root.appendChild(el('div', { class: 'panel' }, [
       el('div', { class: 'panel-head' }, [
         el('div', null, [
-          el('h2', { class: 'panel-title', text: 'Weekly Agent-Level Roster (' + (isSchedBlocked ? 'BLOCKED — ' : '') + r.rosterHC + ' agents · max ' + r.maxWorkDays + ' work / ' + r.offDays + ' off)' }),
-          el('p', { class: 'panel-sub', text: 'Consistent Agent IDs across the week · Hover any shift to inspect exact break allocations.' })
+          el('h2', { class: 'panel-title', text: 'Weekly Agent-Level Roster (' + (isSchedBlocked ? 'BLOCKED — ' : '') + rosterScopeTxt + ')' }),
+          el('p', { class: 'panel-sub', text: 'Consistent Agent IDs across ' + (r.days.length > 7 ? 'all weeks' : 'the week') + ' · Hover any shift to inspect exact break allocations.' })
         ]),
         el('button', { class: 'btn btn-sm', disabled: isSchedBlocked, title: isSchedBlocked ? 'Exports blocked while DAILY_POOL HC ambiguity is unresolved.' : '', onclick: function () { exportRosterCSV(r); } }, ['Export CSV'])
       ]),
@@ -9366,6 +10157,93 @@
       xTxt.indexOf('&apos;+cmd') >= 0 &&
       xTxt.indexOf('A &amp; B &lt; &quot;C&quot;') >= 0;
     push('AUDIT 16', 'OOXML XLSX has 6 parts, numeric/inlineStr types, escaping & formula safety', '6 parts + valid XML/types', 'bytes=' + xB.length + ', valid=' + x16Ok, 'exact', x16Ok);
+
+    // AUDIT 17: 24-hour mode & custom open/close hours pad zero-call operating intervals cleanly
+    var h24Csv = 'Date,Interval Start,Volume,AHT,HC\n2026-10-05,08:00,20,240,12\n2026-10-05,08:30,22,240,12\n2026-10-05,09:00,18,240,12';
+    var h24P = DT.parseCSV(h24Csv);
+    var h24M = DT.autoMapColumns(h24P.headers);
+    var h24Ing = DT.ingestMappedData(h24P, h24M, 'ISO', 1800, true, { model: 'ERLANG_C', hcMode: 'DAILY_POOL' });
+    var h24Plan = SC.buildPlan(h24Ing.dayInputs, {
+      model: 'ERLANG_C', hcMode: 'DAILY_POOL', intervalSec: 1800, is24Hours: true, openTime: '09:00', closeTime: '17:00',
+      shrinkage: 0.1, absenteeism: 0, adherence: 1, targetSL: 0.8, targetSLSec: 20, targetASA: 20,
+      targetMode: 'SLA_ASA', slDef: 'A', shortAbandonSec: 5, minStaffEnabled: true, minStaff: 1,
+      productiveHours: 7.5, breaks: [], weeklyOffDays: 0
+    });
+    var h24Day = h24Plan.evalRes.days[0];
+    var h24CovAll = h24Day.intervals.every(function (iv) { return iv.scheduledHC >= 1; });
+    var h24Custom = SC.evaluatePlan(h24Ing.dayInputs, {
+      model: 'ERLANG_C', hcMode: 'DAILY_POOL', intervalSec: 1800, is24Hours: false, openTime: '06:00', closeTime: '24:00',
+      shrinkage: 0.1, absenteeism: 0, adherence: 1, targetSL: 0.8, targetSLSec: 20, targetASA: 20,
+      targetMode: 'SLA_ASA', slDef: 'A', shortAbandonSec: 5
+    }, null).days[0];
+    var h24Ok = DT.parseTimeSec('24:00', true) === 86400 && DT.parseTimeSec('24:00') === null &&
+      h24Day.openSec === 0 && h24Day.closeSec === 86400 && h24Day.intervals.length === 48 &&
+      h24Day.offered === 60 && h24CovAll &&
+      h24Custom.openSec === 21600 && h24Custom.closeSec === 86400 && h24Custom.intervals.length === 36;
+    push('AUDIT 17', '24h mode & open/close hours expand operating window and pad 0-call intervals', '0-86400 (48 ivs, cov>=1) & 06:00-24:00 (36 ivs)', '24h=' + h24Day.openSec + '-' + h24Day.closeSec + ' (' + h24Day.intervals.length + ' ivs, cov=' + h24CovAll + '), custom=' + h24Custom.intervals.length + ' ivs', 'exact', h24Ok);
+
+    // AUDIT 18: Multi-week (31-day Jan 2027) roster aligns to Mon-Sun calendar weeks & simulates Mon-Thu before Fri Jan 1
+    var mwRows = ['Date,Interval Start,Inbound Volume,Inbound AHT,Max Patience,Abs %,Avg Patience,HC,Shrinkage excl. brk'];
+    var mwSlots = ['00:00', '04:00', '08:00', '12:00', '16:00', '20:00'];
+    for (var mwd = 1; mwd <= 31; mwd++) {
+      var mwDs = String(mwd).padStart(2, '0') + '/01/2027';
+      for (var mws = 0; mws < mwSlots.length; mws++) {
+        mwRows.push(mwDs + ',' + mwSlots[mws] + ',70,300,120,5%,95,73,3%');
+      }
+    }
+    var mwP = DT.parseCSV(mwRows.join('\n'));
+    var mwM = DT.autoMapColumns(mwP.headers);
+    var mwIng = DT.ingestMappedData(mwP, mwM, 'DMY', 1800, true, { model: 'ERLANG_AMAX', hcMode: 'DAILY_POOL' });
+    var mwSet = {
+      model: 'ERLANG_AMAX', hcMode: 'DAILY_POOL', intervalSec: 1800, is24Hours: true,
+      shrinkage: 0.12, absenteeism: 0.05, adherence: 0.92, targetSL: 0.8, targetSLSec: 20, targetASA: 20,
+      targetMode: 'SLA_ASA', slDef: 'A', shortAbandonSec: 5, defaultMaxPatience: 180,
+      productiveHours: 7.5, paidBreaks: false,
+      breaks: [{ name: 'Break 1', min: 15 }, { name: 'Lunch', min: 30 }, { name: 'Break 2', min: 15 }],
+      weeklyOffDays: 2, consecutiveOffDays: true, businessDays: [true, true, true, true, true, true, true]
+    };
+    var mwPlan = SC.buildPlan(mwIng.dayInputs, mwSet);
+    var mwR = mwPlan.roster;
+    var mwSchedMin = Math.min.apply(null, mwPlan.evalRes.days.map(function (d) { return d.dailySchedHC; }));
+    var mwSchedMax = Math.max.apply(null, mwPlan.evalRes.days.map(function (d) { return d.dailySchedHC; }));
+    var mwMaxAgentW = Math.max.apply(null, mwR.agentPool.map(function (a) { return a.workDays.length; }));
+    var mwReconOk = mwPlan.evalRes.days.every(function (d) { return d.dayHC === 73 && d.dailySchedHC + d.offCount === 73; });
+    var mwW1 = mwR.weeks && mwR.weeks[0];
+    var mwCompAll = mwR.weeklyComplianceSummary && mwR.weeklyComplianceSummary.allCompliant &&
+      mwR.weeklyAgentCompliance.every(function (c) { return c.totalWeekOff === 2 && c.totalWeekWork === 5; });
+    var mwOk = mwR.valid && mwR.weekCount === 5 && mwR.weeklyMaxWorkDays === 5 && mwR.maxWorkDays === 23 &&
+      mwW1 && mwW1.weekStart === '2026-12-28' && mwW1.weekEnd === '2027-01-03' && mwW1.simPreCount === 4 && mwW1.uploadedDays === 3 &&
+      mwCompAll && mwR.reqWeeklyHC > 0 && mwR.reqWeeklyHC < 150 &&
+      mwSchedMin >= 45 && mwSchedMax <= 73 && mwMaxAgentW <= 23 && mwReconOk;
+    push('AUDIT 18', 'Multi-week (Jan 2027) aligns Mon-Sun weeks, pads Mon-Thu pre-days & satisfies 2 off/wk for all agents', 'weeks=5, W1=2026-12-28..2027-01-03 (4 pre), 100% 2O/5W', 'weeks=' + mwR.weekCount + ', W1=' + (mwW1 ? (mwW1.weekStart + '..' + mwW1.weekEnd + ' pre=' + mwW1.simPreCount) : 'none') + ', comp=' + mwCompAll + ', sched=[' + mwSchedMin + '..' + mwSchedMax + ']', 'exact', mwOk);
+
+    // AUDIT 19: Thursday-start & Friday-end horizon simulates Mon-Wed pre & Sat-Sun post so every agent gets 2 offs/week
+    var tfRows = ['Date,Interval Start,Inbound Volume,Inbound AHT,Max Patience,HC'];
+    for (var tfd = 7; tfd <= 15; tfd++) {
+      var tfDs = '2027-01-' + String(tfd).padStart(2, '0'); // 2027-01-07 Thu .. 2027-01-15 Fri
+      tfRows.push(tfDs + ',09:00,40,300,120,14');
+      tfRows.push(tfDs + ',10:00,45,300,120,14');
+      tfRows.push(tfDs + ',11:00,40,300,120,14');
+    }
+    var tfP = DT.parseCSV(tfRows.join('\n'));
+    var tfM = DT.autoMapColumns(tfP.headers);
+    var tfIng = DT.ingestMappedData(tfP, tfM, 'ISO', 1800, true, { model: 'ERLANG_AMAX', hcMode: 'DAILY_POOL' });
+    var tfBaseSet = Object.assign({}, accSet, { weeklyOffDays: 2, businessDays: [true, true, true, true, true, true, true], productiveHours: 7.5, paidBreaks: false, consecutiveOffDays: false });
+    var tfPlanNon = SC.buildPlan(tfIng.dayInputs, tfBaseSet);
+    var tfPlanCon = SC.buildPlan(tfIng.dayInputs, Object.assign({}, tfBaseSet, { consecutiveOffDays: true }));
+    function tfCheck(pl) {
+      var r = pl.roster;
+      if (!r || !r.valid || r.weekCount !== 2 || !r.weeklyComplianceSummary || !r.weeklyComplianceSummary.allCompliant) return false;
+      var w1 = r.weeks[0], w2 = r.weeks[1];
+      var padOk = w1.weekStart === '2027-01-04' && w1.weekEnd === '2027-01-10' && w1.simPreCount === 3 && w1.uploadedDays === 4 &&
+        w2.weekStart === '2027-01-11' && w2.weekEnd === '2027-01-17' && w2.simPostCount === 2 && w2.uploadedDays === 5;
+      var allExact = r.weeklyAgentCompliance.length === 28 && r.weeklyAgentCompliance.every(function (c) {
+        return c.compliant && c.totalWeekOff === 2 && c.totalWeekWork === 5;
+      });
+      return padOk && allExact;
+    }
+    var tfOk = tfCheck(tfPlanNon) && tfCheck(tfPlanCon);
+    push('AUDIT 19', 'Thu-start to Fri-end simulates Mon-Wed pre & Sat-Sun post with 100% 2-off compliance (both modes)', '2 Mon-Sun wks (pre=3, post=2), 28/28 2O/5W', 'nonCon=' + tfCheck(tfPlanNon) + ', con=' + tfCheck(tfPlanCon) + ', comp=' + tfPlanCon.roster.weeklyComplianceSummary.compliantAgentWeeks + '/' + tfPlanCon.roster.weeklyComplianceSummary.totalAgentWeeks, 'exact', tfOk);
 
     return out;
   }
