@@ -4709,6 +4709,12 @@
     for (var i = 0; i < srcIvs.length; i++) mapSec[srcIvs[i].startSec] = srcIvs[i];
     var curModel = settings.model || 'ERLANG_AMAX';
     var refIv = srcIvs[0] || {};
+    var refShr = null, refAbs = null;
+    for (var ri = 0; ri < srcIvs.length; ri++) {
+      if (refShr == null && srcIvs[ri].shrinkage != null) refShr = srcIvs[ri].shrinkage;
+      if (refAbs == null && srcIvs[ri].absenteeism != null) refAbs = srcIvs[ri].absenteeism;
+      if (refShr != null && refAbs != null) break;
+    }
     var outIvs = [];
     for (var s = targetOpen; s < targetClose; s += ivSec) {
       if (mapSec[s]) {
@@ -4724,11 +4730,11 @@
           aht: 0,
           maxPatience: curModel === 'ERLANG_AMAX' ? (refIv.maxPatience != null ? refIv.maxPatience : settings.defaultMaxPatience) : null,
           avgPatience: curModel === 'ERLANG_A' ? (refIv.avgPatience != null ? refIv.avgPatience : null) : null,
-          absenteeism: refIv.absenteeism != null ? refIv.absenteeism : (settings.absenteeism || 0),
+          absenteeism: refAbs != null ? refAbs : (settings.absenteeism || 0),
           outboundVolume: 0,
           outboundAHT: 0,
           hc: null,
-          shrinkage: null,
+          shrinkage: refShr,
           isFilledOperating: true
         });
       }
@@ -4786,9 +4792,9 @@
         var obAht = Math.max(0, Number(iv.outboundAHT) || 0);
         var maxPat = iv.maxPatience != null ? Number(iv.maxPatience) : (curModel === 'ERLANG_AMAX' ? settings.defaultMaxPatience : null);
         var avgPat = iv.avgPatience != null ? Number(iv.avgPatience) : (curModel === 'ERLANG_A' ? (maxPat != null ? Math.max(1, maxPat * 0.5) : null) : null);
-        var shr = iv.shrinkage != null ? Number(iv.shrinkage) : shrDay;
+        var shr = ov.shrinkage != null ? Number(ov.shrinkage) : (iv.shrinkage != null ? Number(iv.shrinkage) : settings.shrinkage);
         var abs = ov.absenteeism != null ? Number(ov.absenteeism) : (iv.absenteeism != null ? Number(iv.absenteeism) : (settings.absenteeism || 0));
-        var adh = iv.adherence != null ? Number(iv.adherence) : adhDay;
+        var adh = ov.adherence != null ? Number(ov.adherence) : (iv.adherence != null ? Number(iv.adherence) : settings.adherence);
         var inSec = calls * aht;
         var obSec = obVol * obAht;
         var obE = obSec / ivSec;
@@ -4945,9 +4951,15 @@
         if (!dayHcAmbiguous && r.calls > 0 && r.targetMet) callsMetCount += r.calls;
       }
 
-      var absSum = 0;
-      for (var ai = 0; ai < intervalsOut.length; ai++) absSum += (intervalsOut[ai].absenteeism || 0);
+      var absSum = 0, shrSum = 0, adhSum = 0;
+      for (var ai = 0; ai < intervalsOut.length; ai++) {
+        absSum += (intervalsOut[ai].absenteeism || 0);
+        shrSum += (intervalsOut[ai].shrinkage != null ? intervalsOut[ai].shrinkage : settings.shrinkage);
+        adhSum += (intervalsOut[ai].adherence != null ? intervalsOut[ai].adherence : settings.adherence);
+      }
       var absDay = intervalsOut.length > 0 ? absSum / intervalsOut.length : (ov.absenteeism != null ? ov.absenteeism : (settings.absenteeism || 0));
+      shrDay = intervalsOut.length > 0 ? shrSum / intervalsOut.length : shrDay;
+      adhDay = intervalsOut.length > 0 ? adhSum / intervalsOut.length : adhDay;
 
       var poolHC = dayHcAmbiguous ? 0 : (rDay && rDay.poolHC != null ? rDay.poolHC : (roster ? roster.rosterHC : Math.ceil(schedPeak)));
       var dayHC = dayHcAmbiguous ? 0 : (rDay && rDay.dayPoolHC != null ? rDay.dayPoolHC : (ov.hc != null ? Math.max(0, Math.floor(Number(ov.hc))) : poolHC));
@@ -5712,6 +5724,12 @@
         warnings.push(dt + ': multiple distinct HC values (' + distinctHC.join(', ') + ') found under DAILY_POOL mode. Switch to INTERVAL mode or set a Daily HC override.');
       }
 
+      var refFillShr = null, refFillAbs = null;
+      for (var rfi = 0; rfi < list.length; rfi++) {
+        if (refFillShr == null && list[rfi].shrinkage != null) refFillShr = list[rfi].shrinkage;
+        if (refFillAbs == null && list[rfi].absenteeism != null) refFillAbs = list[rfi].absenteeism;
+        if (refFillShr != null && refFillAbs != null) break;
+      }
       var filled = [];
       for (var s = openSec; s < closeSec; s += ivSec) {
         if (mapSec[s]) {
@@ -5723,9 +5741,9 @@
               date: dt, startSec: s, label: fmtSecToHHMM(s),
               calls: 0, aht: 0,
               maxPatience: model === 'ERLANG_AMAX' ? (list[0].maxPatience != null ? list[0].maxPatience : null) : null,
-              absenteeism: list[0].absenteeism != null ? list[0].absenteeism : 0,
+              absenteeism: refFillAbs != null ? refFillAbs : 0,
               avgPatience: model === 'ERLANG_A' ? (list[0].avgPatience != null ? list[0].avgPatience : null) : null,
-              outboundVolume: 0, outboundAHT: 0, hc: null, shrinkage: null,
+              outboundVolume: 0, outboundAHT: 0, hc: null, shrinkage: refFillShr,
               isFilledMissing: true
             });
           }
@@ -6774,6 +6792,8 @@
     var sc = STATE.scenario;
     return STATE.dayInputs.map(function (d) {
       var ov = Object.assign({}, d.override || {});
+      if (ov.shrinkage != null) ov.shrinkage = K.clamp(ov.shrinkage + sc.shrPP / 100, 0, 0.95);
+      if (sc.adhOverride != null && ov.adherence != null) ov.adherence = K.clamp(sc.adhOverride, 0.1, 1);
       if (sc.hcDelta !== 0) {
         var baseHC = ov.scheduledHC;
         if (baseHC != null) ov.scheduledHC = Math.max(0, baseHC + sc.hcDelta);
@@ -8117,6 +8137,7 @@
 
       var absPctVal = Number(((cd.absenteeism != null ? cd.absenteeism : 0) * 100).toFixed(1));
       var shrPctVal = Number(((cd.shrinkage != null ? cd.shrinkage : STATE.settings.shrinkage) * 100).toFixed(1));
+      var adhPctVal = Number(((cd.adherence != null ? cd.adherence : STATE.settings.adherence) * 100).toFixed(1));
       var balanced = Math.abs(cd.hcBalanceDiff || 0) < 0.05;
       var reconTip = cd.dayHC + ' (HC) = ' + cd.offCount + ' (Off) + ' + cd.dailySchedHC + ' (Sched) · ' +
         cd.dailySchedHC + ' = ' + cd.absHC.toFixed(1) + ' (Abs) + ' + cd.shrinkHC.toFixed(1) + ' (Shrink) + ' + cd.availHC.toFixed(1) + ' (Avail)' +
@@ -8128,7 +8149,7 @@
         absPctVal, Number(cd.absHC.toFixed(2)),
         shrPctVal, Number(cd.shrinkHC.toFixed(2)),
         Number(cd.availHC.toFixed(2)),
-        ov.adherence != null ? Number((ov.adherence * 100).toFixed(1)) : Number((STATE.settings.adherence * 100).toFixed(1)),
+        ov.adherence != null ? Number((ov.adherence * 100).toFixed(1)) : adhPctVal,
         ov.targetSL != null ? Number((ov.targetSL * 100).toFixed(1)) : Number((STATE.settings.targetSL * 100).toFixed(1)),
         bd.sl != null ? Number((bd.sl * 100).toFixed(2)) : '',
         cd.sl != null ? Number((cd.sl * 100).toFixed(2)) : '',
@@ -8152,7 +8173,7 @@
         el('td', null, [mkInp('shrinkage', 100, shrPctVal, 0, 95, 0.5)]),
         el('td', { class: 'num right muted', text: cd.shrinkHC.toFixed(1) }),
         availTd,
-        el('td', null, [mkInp('adherence', 100, +(STATE.settings.adherence * 100).toFixed(1), 10, 100, 0.5)]),
+        el('td', null, [mkInp('adherence', 100, adhPctVal, 10, 100, 0.5)]),
         el('td', null, [mkInp('targetSL', 100, +(STATE.settings.targetSL * 100).toFixed(1), 1, 99.9, 1)]),
         el('td', { class: 'num right muted', text: fmtPct(bd.sl) }),
         el('td', { class: 'num right', text: cd.hcBlocked ? 'BLOCKED' : fmtPct(cd.sl) }),
@@ -10244,6 +10265,26 @@
     }
     var tfOk = tfCheck(tfPlanNon) && tfCheck(tfPlanCon);
     push('AUDIT 19', 'Thu-start to Fri-end simulates Mon-Wed pre & Sat-Sun post with 100% 2-off compliance (both modes)', '2 Mon-Sun wks (pre=3, post=2), 28/28 2O/5W', 'nonCon=' + tfCheck(tfPlanNon) + ', con=' + tfCheck(tfPlanCon) + ', comp=' + tfPlanCon.roster.weeklyComplianceSummary.compliantAgentWeeks + '/' + tfPlanCon.roster.weeklyComplianceSummary.totalAgentWeeks, 'exact', tfOk);
+
+    // AUDIT 20: Shrinkage precedence (Daily Planner override > Uploaded CSV > Settings fallback) across padded/24h intervals
+    var shCsvUp = 'Date,Interval Start,Inbound Volume,Inbound AHT,Max Patience,Abs %,HC,Shrinkage excl. brk\n2027-01-01,00:00,70,300,120,5%,73,3%\n2027-01-01,12:00,70,300,120,5%,73,3%';
+    var shCsvNo = 'Date,Interval Start,Inbound Volume,Inbound AHT,Max Patience,Abs %,HC\n2027-01-01,00:00,70,300,120,5%,73\n2027-01-01,12:00,70,300,120,5%,73';
+    var shSet20 = Object.assign({}, accSet, { is24Hours: true, shrinkage: 0.12, absenteeism: 0.05, adherence: 0.92, weeklyOffDays: 0 });
+    var shIngUp = DT.ingestMappedData(DT.parseCSV(shCsvUp), DT.autoMapColumns(DT.parseCSV(shCsvUp).headers), 'ISO', 1800, true, { model: 'ERLANG_AMAX', hcMode: 'DAILY_POOL' });
+    var shIngNo = DT.ingestMappedData(DT.parseCSV(shCsvNo), DT.autoMapColumns(DT.parseCSV(shCsvNo).headers), 'ISO', 1800, true, { model: 'ERLANG_AMAX', hcMode: 'DAILY_POOL' });
+    var shEvalUp = SC.evaluatePlan(shIngUp.dayInputs, shSet20, null);
+    var shOvDays = JSON.parse(JSON.stringify(shIngUp.dayInputs));
+    shOvDays[0].override = { shrinkage: 0.08 };
+    var shEvalOv = SC.evaluatePlan(shOvDays, shSet20, null);
+    var shEvalNo = SC.evaluatePlan(shIngNo.dayInputs, shSet20, null);
+    var sh20Ok = shEvalUp.days[0].intervals.length === 48 &&
+      near(shEvalUp.days[0].shrinkage, 0.03, 1e-9) &&
+      shEvalUp.days[0].intervals.every(function (iv) { return near(iv.shrinkage, 0.03, 1e-9); }) &&
+      near(shEvalOv.days[0].shrinkage, 0.08, 1e-9) &&
+      shEvalOv.days[0].intervals.every(function (iv) { return near(iv.shrinkage, 0.08, 1e-9); }) &&
+      shEvalOv.days[0].shrinkHC > shEvalUp.days[0].shrinkHC &&
+      near(shEvalNo.days[0].shrinkage, 0.12, 1e-9);
+    push('AUDIT 20', 'Shrinkage uses Daily Planner > Uploaded CSV (incl. 24h padded) > Settings fallback', 'csv=3%, planner=8%, fallback=12%', 'csv=' + f(shEvalUp.days[0].shrinkage * 100, 1) + '%, ov=' + f(shEvalOv.days[0].shrinkage * 100, 1) + '%, fallback=' + f(shEvalNo.days[0].shrinkage * 100, 1) + '%', '1e-9', sh20Ok);
 
     return out;
   }
