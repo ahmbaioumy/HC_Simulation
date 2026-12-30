@@ -253,6 +253,11 @@
       color: var(--text);
       border-color: var(--line-strong);
     }
+    .sidebar-icon-btn-danger:hover {
+      background: rgba(225, 29, 46, 0.14);
+      color: #FF9DA5;
+      border-color: rgba(225, 29, 46, 0.55);
+    }
     .app-shell.sidebar-collapsed .sidebar-config-actions {
       flex-direction: column;
       align-items: center;
@@ -840,6 +845,12 @@
               <path d="M8 2.5v8"/>
               <polyline points="4.5 7 8 10.5 11.5 7"/>
               <path d="M2.5 11v1.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V11"/>
+            </svg>
+          </button>
+          <button type="button" class="sidebar-icon-btn sidebar-icon-btn-danger" id="btn-side-reset-config" title="Reset All Settings &amp; Clear Data" aria-label="Reset All Settings &amp; Clear Data">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.5 8a5.5 5.5 0 1 0 1.4-3.65L2.5 5.8"/>
+              <polyline points="2.5 2.5 2.5 5.8 5.8 5.8"/>
             </svg>
           </button>
         </div>
@@ -5561,39 +5572,19 @@
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   }
 
-  /* Application State (strictly in-memory: NO localStorage / sessionStorage / indexedDB) */
-  var STATE = {
-    view: 'results',
-    rawCSV: '',
-    parsedCSV: null,
-    colMap: {},
-    dateInfo: null,
-    dateFmtChoice: 'AUTO',
-    fillMissing: true,
-    ingestReport: null,
-    dayInputs: [],
-    baseDayInputs: [],
-    roster: null,
-    baselineRoster: null,
-    evalRes: null,
-    simRes: null,
-    simOutdated: false,
-    bestOfN: null,
-    selectedDayIdx: 0,
-    scenario: { volPct: 0, ahtPct: 0, shrPP: 0, adhOverride: null, hcDelta: 0, patMult: 1, obMult: 1 },
-    scenarioSimRes: null,
-    activeWorker: null,
-    cancelFlag: false,
-    replay: { idx: 0, playing: false, speed: 10, timer: null, snapshot: null },
-    simQueue: { date: null, type: 'ALL', status: 'ALL', interval: 'ALL', query: '' },
-    simAgents: { date: null, agentId: 'ALL', state: 'ALL', interval: 'ALL', query: '', summaryQuery: '' },
-    calc: {
+  function getDefaultScenario() {
+    return { volPct: 0, ahtPct: 0, shrPP: 0, adhOverride: null, hcDelta: 0, patMult: 1, obMult: 1 };
+  }
+  function getDefaultCalc() {
+    return {
       model: 'ERLANG_AMAX', calls: 42, aht: 260, maxPatience: 180, avgPatience: 95,
       targetMode: 'SLA_ASA', targetSL: 0.80, targetSLSec: 20, targetASA: 20,
       targetAnswer: 0.90, shortAbandonSec: 5, slDef: 'A',
       occCapEnabled: false, occCap: 0.85, minStaffEnabled: false, minStaff: 2, agentsOverride: ''
-    },
-    settings: {
+    };
+  }
+  function getDefaultSettings() {
+    return {
       model: 'ERLANG_AMAX',
       slDef: 'A',
       targetMode: 'SLA_ASA',
@@ -5636,7 +5627,37 @@
       stochasticOffPhone: false,
       bestOfNCount: 10,
       bestOfNTopK: 3
-    },
+    };
+  }
+
+  /* Application State (strictly in-memory: NO localStorage / sessionStorage / indexedDB) */
+  var STATE = {
+    view: 'results',
+    rawCSV: '',
+    parsedCSV: null,
+    colMap: {},
+    dateInfo: null,
+    dateFmtChoice: 'AUTO',
+    fillMissing: true,
+    ingestReport: null,
+    dayInputs: [],
+    baseDayInputs: [],
+    roster: null,
+    baselineRoster: null,
+    evalRes: null,
+    simRes: null,
+    simOutdated: false,
+    bestOfN: null,
+    selectedDayIdx: 0,
+    scenario: getDefaultScenario(),
+    scenarioSimRes: null,
+    activeWorker: null,
+    cancelFlag: false,
+    replay: { idx: 0, playing: false, speed: 10, timer: null, snapshot: null },
+    simQueue: { date: null, type: 'ALL', status: 'ALL', interval: 'ALL', query: '' },
+    simAgents: { date: null, agentId: 'ALL', state: 'ALL', interval: 'ALL', query: '', summaryQuery: '' },
+    calc: getDefaultCalc(),
+    settings: getDefaultSettings(),
     modelValidation: null,
     testResults: null,
     vbaAudit: null,
@@ -5646,6 +5667,53 @@
     tablePages: {},
     tablePageSizes: {}
   };
+
+  function resetAllAppState() {
+    if (STATE.activeWorker) {
+      try { STATE.activeWorker.terminate(); } catch (e) {}
+      STATE.activeWorker = null;
+    }
+    STATE.cancelFlag = false;
+    var prog = document.getElementById('sim-progress');
+    if (prog) prog.classList.add('hidden');
+    stopReplayTimer();
+    LIVE_UI = null;
+    STATE.rawCSV = '';
+    STATE.parsedCSV = null;
+    STATE.colMap = {};
+    STATE.dateInfo = null;
+    STATE.dateFmtChoice = 'AUTO';
+    STATE.fillMissing = true;
+    STATE.ingestReport = null;
+    STATE.dayInputs = [];
+    STATE.baseDayInputs = [];
+    STATE.roster = null;
+    STATE.baselineRoster = null;
+    STATE.evalRes = null;
+    STATE.simRes = null;
+    STATE.simOutdated = false;
+    STATE.bestOfN = null;
+    STATE.selectedDayIdx = 0;
+    STATE.scenario = getDefaultScenario();
+    STATE.scenarioSimRes = null;
+    STATE.replay = { idx: 0, playing: false, speed: 10, timer: null, snapshot: null };
+    STATE.simQueue = { date: null, type: 'ALL', status: 'ALL', interval: 'ALL', query: '' };
+    STATE.simAgents = { date: null, agentId: 'ALL', state: 'ALL', interval: 'ALL', query: '', summaryQuery: '' };
+    STATE.calc = getDefaultCalc();
+    STATE.settings = getDefaultSettings();
+    STATE.modelValidation = null;
+    STATE.testResults = null;
+    STATE.vbaAudit = null;
+    STATE.resultsOutdated = false;
+    STATE.outdatedReason = '';
+    STATE.tablePages = {};
+    STATE.tablePageSizes = {};
+    var cfgEl = document.getElementById('config-json-input');
+    if (cfgEl) cfgEl.value = '';
+    updateChrome();
+    renderActiveView();
+    showNotice('All app settings reverted to defaults and loaded details cleared.', 'ok');
+  }
 
   function cloneDays(days) { return JSON.parse(JSON.stringify(days)); }
 
@@ -8601,8 +8669,11 @@
   document.getElementById('btn-side-export-config').addEventListener('click', function () {
     downloadText('queuelab-config.json', JSON.stringify({ settings: STATE.settings, dayInputs: STATE.dayInputs }, null, 2), 'application/json');
   });
+  document.getElementById('btn-side-reset-config').addEventListener('click', function () {
+    resetAllAppState();
+  });
 
-  window.WFM_UI = { state: STATE, switchView: switchView, loadSampleDataset: loadSampleDataset };
+  window.WFM_UI = { state: STATE, switchView: switchView, loadSampleDataset: loadSampleDataset, resetAll: resetAllAppState };
   loadSampleDataset(false);
   switchView('results');
 })();
